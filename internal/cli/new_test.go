@@ -174,3 +174,15 @@ func TestInitGitSkipsExistingRepository(t *testing.T) {
 		t.Fatal("expected an existing repository to be left alone")
 	}
 }
+
+func TestSetupStepsIncludeTidyAndInstallUnlessSkipped(t *testing.T) {
+	all := setupSteps(newOptions{})
+	if len(all) != 3 || all[0].name != "create a Git repository" || all[1].name != "tidy backend modules" || all[2].name != "install frontend packages" {
+		t.Fatalf("unexpected default setup steps: %+v", all)
+	}
+
+	skipped := setupSteps(newOptions{skipGit: true, skipInstall: true})
+	if len(skipped) != 0 {
+		t.Fatalf("expected no setup steps when skipped, got %d", len(skipped))
+	}
+}

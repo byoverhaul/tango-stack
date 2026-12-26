@@ -23,7 +23,10 @@ func setupSteps(options newOptions) []setupStep {
 	}
 
 	if !options.skipInstall {
-		steps = append(steps, setupStep{"install frontend packages", installPackages})
+		steps = append(steps,
+			setupStep{"tidy backend modules", tidyBackend},
+			setupStep{"install frontend packages", installPackages},
+		)
 	}
 
 	return steps
@@ -35,6 +38,10 @@ func initGit(ctx context.Context, destination string) error {
 	}
 
 	return run(ctx, destination, "git", "init", "--initial-branch=main")
+}
+
+func tidyBackend(ctx context.Context, destination string) error {
+	return run(ctx, filepath.Join(destination, "backend"), "go", "mod", "tidy")
 }
 
 func installPackages(ctx context.Context, destination string) error {
