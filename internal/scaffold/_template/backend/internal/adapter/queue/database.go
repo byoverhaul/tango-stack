@@ -150,7 +150,7 @@ func insertDatabaseJobTx(ctx context.Context, tx *sql.Tx, record databaseJob, lo
 		ctx,
 		`INSERT INTO queue_jobs (id, queue, type, payload, status, attempts, max_retry, timeout_seconds, retention_secs, available_at)
 		VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-		record.ID, record.Queue, record.Type, record.Payload, record.Status,
+		record.ID, record.Queue, record.Type, string(record.Payload), record.Status,
 		record.MaxRetry, record.TimeoutSeconds, record.RetentionSecs, record.AvailableAt,
 	); err != nil {
 		return err

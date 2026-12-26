@@ -408,10 +408,10 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 30
     env:
 <%- if .Features.HasDatabaseQueue%>
-      QUEUE_TEST_MYSQL_DSN: root:test-password@tcp(localhost:3306)/db_name?parseTime=true
+      QUEUE_TEST_MYSQL_DSN: root:test-password@tcp(localhost:3306)/db_name?parseTime=true&interpolateParams=true
 <%- end%>
 <%- if .Features.Backend.Auth%>
-      USER_TEST_MYSQL_DSN: root:test-password@tcp(localhost:3306)/db_name?parseTime=true
+      USER_TEST_MYSQL_DSN: root:test-password@tcp(localhost:3306)/db_name?parseTime=true&interpolateParams=true
 <%- end%>
     steps:
       - uses: actions/checkout@v7
