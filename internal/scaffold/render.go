@@ -44,13 +44,6 @@ func dynamicFiles(data renderData) ([]renderedFile, error) {
 
 	all = append(all, rootFiles...)
 
-	backendFiles, err := renderBackendFiles(data)
-	if err != nil {
-		return nil, err
-	}
-
-	all = append(all, backendFiles...)
-
 	frontendFiles, err := renderFrontendFiles(data)
 	if err != nil {
 		return nil, err

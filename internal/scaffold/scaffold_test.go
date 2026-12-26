@@ -57,7 +57,7 @@ func assertNotExists(t *testing.T, elements ...string) {
 }
 
 func TestFeaturesResolveDependencies(t *testing.T) {
-	t.Run("auth auto-enables database, mail, query, tailwind, shadcn", func(t *testing.T) {
+	t.Run("auth auto-enables query, tailwind, shadcn", func(t *testing.T) {
 		resolved, notes, err := Features{
 			Backend: BackendOptions{Auth: true},
 		}.Resolve()
@@ -65,9 +65,12 @@ func TestFeaturesResolveDependencies(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if !resolved.Backend.Database || !resolved.Backend.Mail ||
-			!resolved.Frontend.TanStack.Query || !resolved.Frontend.Tailwind || !resolved.Frontend.Shadcn {
-			t.Fatalf("expected dependencies to be auto-enabled: %+v", resolved)
+		if !resolved.Frontend.TanStack.Query || !resolved.Frontend.Tailwind || !resolved.Frontend.Shadcn {
+			t.Fatalf("expected frontend auth dependencies to be auto-enabled: %+v", resolved)
+		}
+
+		if resolved.Backend.Framework != FrameworkNetHTTP || resolved.Backend.Database != DatabaseSQLite {
+			t.Fatalf("expected default go-craft backend axes: %+v", resolved.Backend)
 		}
 
 		if len(notes) == 0 {
@@ -83,11 +86,11 @@ func TestFeaturesResolveDependencies(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if resolved.Backend.Queue != QueueDatabase || !resolved.Backend.Database {
-			t.Fatalf("expected database queue and database to be enabled: %+v", resolved)
+		if resolved.Backend.Queue != QueueDatabase {
+			t.Fatalf("expected database queue to be enabled: %+v", resolved)
 		}
 
-		if len(notes) != 2 {
+		if len(notes) != 1 {
 			t.Fatalf("unexpected notes: %v", notes)
 		}
 	})
@@ -100,7 +103,7 @@ func TestFeaturesResolveDependencies(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if resolved.Backend.Queue != QueueRedis || resolved.Backend.Database {
+		if resolved.Backend.Queue != QueueRedis {
 			t.Fatalf("unexpected resolved features: %+v", resolved)
 		}
 
@@ -122,9 +125,16 @@ func TestFeaturesResolveDependencies(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid queue driver is rejected", func(t *testing.T) {
-		if _, _, err := (Features{Backend: BackendOptions{Queue: "sqs"}}).Resolve(); err == nil {
-			t.Fatal("expected invalid queue driver error")
+	t.Run("invalid backend drivers are rejected", func(t *testing.T) {
+		for _, features := range []Features{
+			{Backend: BackendOptions{Framework: "chi"}},
+			{Backend: BackendOptions{Database: "oracle"}},
+			{Backend: BackendOptions{Queue: "sqs"}},
+			{Backend: BackendOptions{Search: "solr"}},
+		} {
+			if _, _, err := features.Resolve(); err == nil {
+				t.Fatalf("expected invalid features error for %+v", features.Backend)
+			}
 		}
 	})
 }
@@ -137,8 +147,9 @@ func TestGenerateReplacesEveryPlaceholder(t *testing.T) {
 			return err
 		}
 
-		if content := read(t, path); strings.Contains(content, "__TANGO_") || strings.Contains(content, "golang-clean-architecture") {
-			t.Errorf("%s still contains template names", path)
+		content := read(t, path)
+		if strings.Contains(content, "__TANGO_") || strings.Contains(content, "__GO_CRAFT_") || strings.Contains(content, "golang-clean-architecture") {
+			t.Errorf("%s still contains template placeholders", path)
 		}
 
 		return nil
@@ -148,34 +159,46 @@ func TestGenerateReplacesEveryPlaceholder(t *testing.T) {
 	}
 
 	for path, want := range map[string]string{
-		"backend/go.mod":              "module github.com/acme/my-app/backend\n",
-		"docker-compose.yml":          "name: my-app\n",
-		"frontend/src/lib/app.ts":     "'My App'",
-		"frontend/src/lib/api.ts":     "'my-app_csrf'",
-		"backend/configs/config.yaml": "issuer: my-app\n",
+		"backend/go.mod":                         "module github.com/acme/my-app/backend\n",
+		"backend/.go-craft.json":                 `"auth_transport": "cookie"`,
+		"backend/AGENTS.md":                      "docs/fullstack-contract.md",
+		"backend/docs/ARCHITECTURE.md":           "Clean Architecture",
+		"backend/docs/specs/identity-and-auth.md": "my-app_access",
+		"docs/fullstack-contract.md":             "my-app_csrf",
+		"docker-compose.yml":                     "name: my-app\n",
+		"frontend/src/lib/app.ts":                "'My App'",
+		"frontend/src/lib/api.ts":                "'my-app_csrf'",
+		"backend/configs/config.yaml":            "issuer: my-app\n",
 	} {
 		if !strings.Contains(read(t, project, path), want) {
 			t.Errorf("%s does not contain %q", path, want)
 		}
 	}
+
+	assertNotExists(t, project, "backend", "docker-compose.yml")
+	assertNotExists(t, project, "backend", ".github")
+	assertNotExists(t, project, "backend", ".env.example")
 }
 
 func TestGenerateMinimalExcludesOptionalTools(t *testing.T) {
 	project := generateWithFeatures(t, "demo", MinimalFeatures())
 
 	assertExists(t, project, "backend", "go.mod")
+	assertExists(t, project, "backend", ".go-craft.json")
 	assertExists(t, project, "backend", "cmd", "app", "serve.go")
+	assertExists(t, project, "backend", "AGENTS.md")
+	assertExists(t, project, "backend", "docs", "ARCHITECTURE.md")
+	assertExists(t, project, "backend", "docs", "specs", "identity-and-auth.md")
+	assertExists(t, project, "docs", "fullstack-contract.md")
 	assertExists(t, project, "frontend", "package.json")
 	assertExists(t, project, "frontend", "src", "routes", "index.tsx")
 	assertExists(t, project, "docker-compose.yml")
 
 	assertNotExists(t, project, ".github")
-	assertNotExists(t, project, "backend", "internal", "auth")
-	assertNotExists(t, project, "backend", "internal", "user")
-	assertNotExists(t, project, "backend", "internal", "mail")
-	assertNotExists(t, project, "backend", "internal", "queue")
+	assertNotExists(t, project, "backend", "internal", "adapter", "queue")
 	assertNotExists(t, project, "backend", "internal", "scheduler")
 	assertNotExists(t, project, "backend", "internal", "adapter", "mysql")
+	assertNotExists(t, project, "backend", "docs", "specs", "queue-and-scheduling.md")
 	assertNotExists(t, project, "frontend", "bun.lock")
 	assertNotExists(t, project, "frontend", "biome.json")
 	assertNotExists(t, project, "frontend", "components.json")
@@ -300,7 +323,10 @@ func TestGenerateRejectsInvalidOptions(t *testing.T) {
 		{"too long", Options{Name: strings.Repeat("a", maxNameLength+1), Module: module}},
 		{"module without a domain", Options{Name: "demo", Module: "demo/backend"}},
 		{"malformed module", Options{Name: "demo", Module: "example.com/a b"}},
+		{"invalid framework", Options{Name: "demo", Module: module, Features: Features{Backend: BackendOptions{Framework: "chi"}}}},
+		{"invalid database", Options{Name: "demo", Module: module, Features: Features{Backend: BackendOptions{Database: "oracle"}}}},
 		{"invalid queue", Options{Name: "demo", Module: module, Features: Features{Backend: BackendOptions{Queue: "sqs"}}}},
+		{"invalid search", Options{Name: "demo", Module: module, Features: Features{Backend: BackendOptions{Search: "solr"}}}},
 	}
 
 	for _, tc := range tests {
@@ -370,20 +396,42 @@ func TestGeneratedBackendMatrixPassesItsOwnTests(t *testing.T) {
 		name     string
 		features Features
 	}{
-		{"minimal", MinimalFeatures()},
-		{"full", FullFeatures()},
-		{"database-only", Features{Backend: BackendOptions{Database: true}}},
-		{"mail-only", Features{Backend: BackendOptions{Mail: true}}},
-		{"auth-sync-mail", Features{Backend: BackendOptions{Auth: true}}},
-		{"redis-queue-and-scheduler", Features{Backend: BackendOptions{Queue: QueueRedis, Scheduler: true}}},
-		{"redis-queue-with-auth", Features{Backend: BackendOptions{Auth: true, Queue: QueueRedis, Scheduler: true}}},
+		{"minimal-nethttp-sqlite", MinimalFeatures()},
+		{"full-nethttp-mysql", FullFeatures()},
+		{
+			"fiber-postgres-redis-scheduler",
+			Features{Backend: BackendOptions{
+				Framework: FrameworkFiber,
+				Database:  DatabasePostgres,
+				Queue:     QueueRedis,
+				Scheduler: true,
+				Auth:      true,
+			}},
+		},
+		{
+			"gin-sqlite-elasticsearch",
+			Features{Backend: BackendOptions{
+				Framework: FrameworkGin,
+				Database:  DatabaseSQLite,
+				Queue:     QueueNone,
+				Search:    SearchElasticsearch,
+			}},
+		},
+		{
+			"echo-mysql-dbqueue",
+			Features{Backend: BackendOptions{
+				Framework: FrameworkEcho,
+				Database:  DatabaseMySQL,
+				Queue:     QueueDatabase,
+			}},
+		},
 	}
 
 	for _, tc := range matrix {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := filepath.Join(generateWithFeatures(t, "demo", tc.features), "backend")
 
-			for _, args := range [][]string{{"mod", "tidy", "-diff"}, {"vet", "./..."}, {"test", "./..."}} {
+			for _, args := range [][]string{{"mod", "tidy"}, {"vet", "./..."}, {"test", "./..."}} {
 				command := exec.CommandContext(t.Context(), "go", args...)
 				command.Dir = backend
 

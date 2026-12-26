@@ -2,7 +2,6 @@ package scaffold
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 )
 
@@ -13,6 +12,23 @@ const (
 	PresetFull    Preset = "full"
 )
 
+type FrameworkDriver string
+
+const (
+	FrameworkNetHTTP FrameworkDriver = "nethttp"
+	FrameworkFiber   FrameworkDriver = "fiber"
+	FrameworkGin     FrameworkDriver = "gin"
+	FrameworkEcho    FrameworkDriver = "echo"
+)
+
+type DatabaseDriver string
+
+const (
+	DatabaseMySQL    DatabaseDriver = "mysql"
+	DatabasePostgres DatabaseDriver = "postgres"
+	DatabaseSQLite   DatabaseDriver = "sqlite"
+)
+
 type QueueDriver string
 
 const (
@@ -21,12 +37,22 @@ const (
 	QueueRedis    QueueDriver = "redis"
 )
 
+type SearchDriver string
+
+const (
+	SearchNone          SearchDriver = "none"
+	SearchElasticsearch SearchDriver = "elasticsearch"
+)
+
 var (
 	ValidPresets       = []string{string(PresetMinimal), string(PresetFull)}
+	ValidFrameworks    = []string{string(FrameworkNetHTTP), string(FrameworkFiber), string(FrameworkGin), string(FrameworkEcho)}
+	ValidDatabases     = []string{string(DatabaseMySQL), string(DatabasePostgres), string(DatabaseSQLite)}
+	ValidQueueDrivers  = []string{string(QueueNone), string(QueueDatabase), string(QueueRedis)}
+	ValidSearchDrivers = []string{string(SearchNone), string(SearchElasticsearch)}
 	ValidTanStackTools = []string{"query", "devtools", "form", "table", "store"}
 	ValidFrontendTools = []string{"tailwind", "shadcn", "biome", "vitest", "playwright"}
-	ValidBackendTools  = []string{"database", "auth", "mail", "scheduler", "ci"}
-	ValidQueueDrivers  = []string{string(QueueNone), string(QueueDatabase), string(QueueRedis)}
+	ValidBackendTools  = []string{"auth", "scheduler", "ci"}
 )
 
 type TanStackOptions struct {
@@ -47,10 +73,11 @@ type FrontendOptions struct {
 }
 
 type BackendOptions struct {
-	Database  bool
-	Auth      bool
-	Mail      bool
+	Framework FrameworkDriver
+	Database  DatabaseDriver
 	Queue     QueueDriver
+	Search    SearchDriver
+	Auth      bool
 	Scheduler bool
 	CI        bool
 }
@@ -63,7 +90,10 @@ type Features struct {
 func MinimalFeatures() Features {
 	return Features{
 		Backend: BackendOptions{
-			Queue: QueueNone,
+			Framework: FrameworkNetHTTP,
+			Database:  DatabaseSQLite,
+			Queue:     QueueNone,
+			Search:    SearchNone,
 		},
 	}
 }
@@ -82,10 +112,11 @@ func FullFeatures() Features {
 			Playwright: true,
 		},
 		Backend: BackendOptions{
-			Database:  true,
-			Auth:      true,
-			Mail:      true,
+			Framework: FrameworkNetHTTP,
+			Database:  DatabaseMySQL,
 			Queue:     QueueDatabase,
+			Search:    SearchNone,
+			Auth:      true,
 			Scheduler: true,
 			CI:        true,
 		},
@@ -103,6 +134,34 @@ func FeaturesForPreset(name string) (Features, error) {
 	}
 }
 
+func ParseFramework(value string) (FrameworkDriver, error) {
+	driver := FrameworkDriver(strings.ToLower(strings.TrimSpace(value)))
+	if driver == "" {
+		return FrameworkNetHTTP, nil
+	}
+
+	switch driver {
+	case FrameworkNetHTTP, FrameworkFiber, FrameworkGin, FrameworkEcho:
+		return driver, nil
+	default:
+		return "", fmt.Errorf("unknown framework %q (valid: %s)", value, strings.Join(ValidFrameworks, ", "))
+	}
+}
+
+func ParseDatabase(value string) (DatabaseDriver, error) {
+	driver := DatabaseDriver(strings.ToLower(strings.TrimSpace(value)))
+	if driver == "" {
+		return DatabaseSQLite, nil
+	}
+
+	switch driver {
+	case DatabaseMySQL, DatabasePostgres, DatabaseSQLite:
+		return driver, nil
+	default:
+		return "", fmt.Errorf("unknown database %q (valid: %s)", value, strings.Join(ValidDatabases, ", "))
+	}
+}
+
 func ParseQueueDriver(value string) (QueueDriver, error) {
 	driver := QueueDriver(strings.ToLower(strings.TrimSpace(value)))
 	if driver == "" {
@@ -114,6 +173,20 @@ func ParseQueueDriver(value string) (QueueDriver, error) {
 		return driver, nil
 	default:
 		return "", fmt.Errorf("unknown queue driver %q (valid: %s)", value, strings.Join(ValidQueueDrivers, ", "))
+	}
+}
+
+func ParseSearchDriver(value string) (SearchDriver, error) {
+	driver := SearchDriver(strings.ToLower(strings.TrimSpace(value)))
+	if driver == "" {
+		return SearchNone, nil
+	}
+
+	switch driver {
+	case SearchNone, SearchElasticsearch:
+		return driver, nil
+	default:
+		return "", fmt.Errorf("unknown search driver %q (valid: %s)", value, strings.Join(ValidSearchDrivers, ", "))
 	}
 }
 
@@ -182,9 +255,7 @@ func ApplyFrontendTools(f *Features, values []string) error {
 }
 
 func ApplyBackendTools(f *Features, values []string) error {
-	f.Backend.Database = false
 	f.Backend.Auth = false
-	f.Backend.Mail = false
 	f.Backend.Scheduler = false
 	f.Backend.CI = false
 
@@ -194,17 +265,11 @@ func ApplyBackendTools(f *Features, values []string) error {
 		case "", "none":
 			continue
 		case "all":
-			f.Backend.Database = true
 			f.Backend.Auth = true
-			f.Backend.Mail = true
 			f.Backend.Scheduler = true
 			f.Backend.CI = true
-		case "database":
-			f.Backend.Database = true
 		case "auth":
 			f.Backend.Auth = true
-		case "mail":
-			f.Backend.Mail = true
 		case "scheduler":
 			f.Backend.Scheduler = true
 		case "ci":
@@ -215,6 +280,22 @@ func ApplyBackendTools(f *Features, values []string) error {
 	}
 
 	return nil
+}
+
+func (f Features) HasMySQL() bool {
+	return f.Backend.Database == DatabaseMySQL
+}
+
+func (f Features) HasPostgres() bool {
+	return f.Backend.Database == DatabasePostgres
+}
+
+func (f Features) HasSQLite() bool {
+	return f.Backend.Database == DatabaseSQLite
+}
+
+func (f Features) HasExternalDB() bool {
+	return f.HasMySQL() || f.HasPostgres()
 }
 
 func (f Features) HasQueue() bool {
@@ -229,12 +310,16 @@ func (f Features) HasRedisQueue() bool {
 	return f.Backend.Queue == QueueRedis
 }
 
-func (f Features) HasMigrations() bool {
-	return f.Backend.Database && (f.Backend.Auth || f.HasDatabaseQueue())
+func (f Features) HasElasticsearch() bool {
+	return f.Backend.Search == SearchElasticsearch
 }
 
-func (f Features) HasBootstrap() bool {
-	return f.Backend.Auth || f.HasQueue() || f.Backend.Scheduler
+func (f Features) BackendRouterPath() string {
+	if f.Backend.Framework == FrameworkFiber {
+		return "backend/internal/adapter/http/router/router.go"
+	}
+
+	return "backend/internal/adapter/httpapi/api.go"
 }
 
 func (f Features) MatchesEmbeddedBunLock() bool {
@@ -255,27 +340,38 @@ func (f Features) MatchesEmbeddedBunLock() bool {
 func (f Features) Resolve() (Features, []string, error) {
 	resolved := f
 
-	driver, err := ParseQueueDriver(string(resolved.Backend.Queue))
+	framework, err := ParseFramework(string(resolved.Backend.Framework))
 	if err != nil {
 		return Features{}, nil, err
 	}
 
-	resolved.Backend.Queue = driver
+	resolved.Backend.Framework = framework
+
+	database, err := ParseDatabase(string(resolved.Backend.Database))
+	if err != nil {
+		return Features{}, nil, err
+	}
+
+	resolved.Backend.Database = database
+
+	queueDriver, err := ParseQueueDriver(string(resolved.Backend.Queue))
+	if err != nil {
+		return Features{}, nil, err
+	}
+
+	resolved.Backend.Queue = queueDriver
+
+	searchDriver, err := ParseSearchDriver(string(resolved.Backend.Search))
+	if err != nil {
+		return Features{}, nil, err
+	}
+
+	resolved.Backend.Search = searchDriver
 
 	var notes []string
 
 	if resolved.Backend.Auth {
 		var added []string
-
-		if !resolved.Backend.Database {
-			resolved.Backend.Database = true
-			added = append(added, "backend:database")
-		}
-
-		if !resolved.Backend.Mail {
-			resolved.Backend.Mail = true
-			added = append(added, "backend:mail")
-		}
 
 		if !resolved.Frontend.TanStack.Query {
 			resolved.Frontend.TanStack.Query = true
@@ -300,11 +396,6 @@ func (f Features) Resolve() (Features, []string, error) {
 	if resolved.Backend.Scheduler && !resolved.HasQueue() {
 		resolved.Backend.Queue = QueueDatabase
 		notes = append(notes, "scheduler enabled queue:database")
-	}
-
-	if resolved.HasDatabaseQueue() && !resolved.Backend.Database {
-		resolved.Backend.Database = true
-		notes = append(notes, "queue:database enabled backend:database")
 	}
 
 	if resolved.Frontend.Shadcn && !resolved.Frontend.Tailwind {
@@ -368,22 +459,21 @@ func (f Features) SelectedFrontend() []string {
 }
 
 func (f Features) SelectedBackend() []string {
-	var list []string
-
-	if f.Backend.Database {
-		list = append(list, "database")
+	list := []string{
+		"framework:" + string(f.Backend.Framework),
+		"database:" + string(f.Backend.Database),
 	}
 
 	if f.Backend.Auth {
-		list = append(list, "auth")
-	}
-
-	if f.Backend.Mail {
-		list = append(list, "mail")
+		list = append(list, "auth-ui")
 	}
 
 	if f.HasQueue() {
 		list = append(list, "queue:"+string(f.Backend.Queue))
+	}
+
+	if f.HasElasticsearch() {
+		list = append(list, "search:"+string(f.Backend.Search))
 	}
 
 	if f.Backend.Scheduler {
@@ -398,21 +488,11 @@ func (f Features) SelectedBackend() []string {
 }
 
 func (f Features) SecretKeys() []string {
-	var keys []string
+	keys := []string{"AUTH_JWT_ACCESS_SECRET", "AUTH_JWT_REFRESH_SECRET"}
 
-	if f.Backend.Database {
-		keys = append(keys, "DATABASE_PASSWORD")
-	}
-
-	if f.Backend.Auth {
-		keys = append(keys, "AUTH_JWT_ACCESS_SECRET", "AUTH_JWT_REFRESH_SECRET")
+	if f.HasExternalDB() {
+		keys = append([]string{"DATABASE_PASSWORD"}, keys...)
 	}
 
 	return keys
-}
-
-func containsAny(value string, prefixes ...string) bool {
-	return slices.ContainsFunc(prefixes, func(prefix string) bool {
-		return strings.HasPrefix(value, prefix)
-	})
 }

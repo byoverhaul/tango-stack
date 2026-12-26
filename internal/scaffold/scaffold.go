@@ -1,13 +1,14 @@
-// Package scaffold writes a new project from the embedded template.
+// Package scaffold writes a new project by composing go-craft for the
+// backend with the embedded monorepo and frontend templates.
 package scaffold
 
 import (
+	"context"
 	"crypto/rand"
 	"embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"go/format"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,10 +23,6 @@ var templateFS embed.FS
 
 const (
 	templateRoot = "_template"
-
-	// Go refuses to embed a directory that contains a go.mod, so the template
-	// stores it under another name.
-	templateSuffix = ".tmpl"
 
 	// Longer names would push generated lines past the formatter's line width.
 	maxNameLength = 40
@@ -51,6 +48,12 @@ func ValidateName(name string) error {
 // Generate writes the project and returns its absolute path. The destination
 // appears only when it is complete.
 func Generate(options Options) (string, error) {
+	return GenerateContext(context.Background(), options)
+}
+
+// GenerateContext writes the project using the supplied context and returns its
+// absolute path. The destination appears only when it is complete.
+func GenerateContext(ctx context.Context, options Options) (string, error) {
 	if err := ValidateName(options.Name); err != nil {
 		return "", err
 	}
@@ -91,6 +94,14 @@ func Generate(options Options) (string, error) {
 	defer func() { _ = os.RemoveAll(staging) }()
 
 	project := filepath.Join(staging, options.Name)
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		return "", fmt.Errorf("create project staging directory: %w", err)
+	}
+
+	if err := generateBackend(ctx, project, options); err != nil {
+		return "", err
+	}
+
 	if err := writeTemplate(project, options); err != nil {
 		return "", fmt.Errorf("write template: %w", err)
 	}
@@ -153,12 +164,7 @@ func writeTemplate(project string, options Options) error {
 			return os.MkdirAll(filepath.Join(project, relative), 0o755)
 		}
 
-		targetRel := slashRel
-		if filepath.Base(path) == "go.mod"+templateSuffix {
-			targetRel = strings.TrimSuffix(slashRel, templateSuffix)
-		}
-
-		if overridden[targetRel] {
+		if overridden[slashRel] {
 			return nil
 		}
 
@@ -169,28 +175,14 @@ func writeTemplate(project string, options Options) error {
 
 		content = []byte(replacer.Replace(string(content)))
 
-		// The module path changes the sort order of imports.
-		if filepath.Ext(path) == ".go" {
-			if content, err = format.Source(content); err != nil {
-				return fmt.Errorf("format %s: %w", targetRel, err)
-			}
-		}
-
-		return writeProjectFile(project, targetRel, content)
+		return writeProjectFile(project, slashRel, content)
 	})
 	if err != nil {
 		return err
 	}
 
 	for _, file := range rendered {
-		content := []byte(file.content)
-		if filepath.Ext(file.path) == ".go" {
-			if content, err = format.Source(content); err != nil {
-				return fmt.Errorf("format %s: %w", file.path, err)
-			}
-		}
-
-		if err := writeProjectFile(project, file.path, content); err != nil {
+		if err := writeProjectFile(project, file.path, []byte(file.content)); err != nil {
 			return err
 		}
 	}

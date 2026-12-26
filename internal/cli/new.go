@@ -21,10 +21,13 @@ type newOptions struct {
 	module        string
 	directory     string
 	preset        string
+	framework     string
+	database      string
+	queue         string
+	search        string
 	tanstack      []string
 	frontend      []string
 	backend       []string
-	queue         string
 	noInteraction bool
 	skipInstall   bool
 	skipGit       bool
@@ -39,7 +42,7 @@ func newCommand() *cobra.Command {
 		Example: `  tango-stack new
   tango-stack new my-app --owner=acme
   tango-stack new my-app --owner=acme --preset=full --no-interaction
-  tango-stack new my-app --owner=acme --tanstack=query,form,devtools --frontend=tailwind,biome --backend=database,mail --queue=redis --no-interaction`,
+  tango-stack new my-app --owner=acme --framework=gin --database=postgres --queue=redis --search=elasticsearch --backend=auth,scheduler,ci --tanstack=query,form,devtools --frontend=tailwind,biome --no-interaction`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var name string
@@ -56,12 +59,15 @@ func newCommand() *cobra.Command {
 	flags.StringVar(&options.module, "module", "", "Complete Go module path of the backend")
 	flags.StringVarP(&options.directory, "directory", "d", ".", "Parent directory of the project")
 	flags.StringVar(&options.preset, "preset", "", "Starting preset: minimal (default) or full")
+	flags.StringVar(&options.framework, "framework", "", "Go HTTP framework: nethttp (default), fiber, gin, echo")
+	flags.StringVar(&options.database, "database", "", "Database driver: sqlite (minimal default), mysql (full default), postgres")
+	flags.StringVar(&options.queue, "queue", "", "Background queue driver: none (minimal default), database (full default), redis")
+	flags.StringVar(&options.search, "search", "", "Search adapter: none (default), elasticsearch")
 	flags.StringSliceVar(&options.tanstack, "tanstack", nil, "TanStack tools to include: query, devtools, form, table, store, all, none")
 	flags.StringSliceVar(&options.frontend, "frontend", nil, "Frontend tools to include: tailwind, shadcn, biome, vitest, playwright, all, none")
-	flags.StringSliceVar(&options.backend, "backend", nil, "Backend capabilities to include: database, auth, mail, scheduler, ci, all, none")
-	flags.StringVar(&options.queue, "queue", "", "Background queue driver: none (default), database, redis")
+	flags.StringSliceVar(&options.backend, "backend", nil, "Fullstack backend/CI capabilities: auth, scheduler, ci, all, none")
 	flags.BoolVar(&options.noInteraction, "no-interaction", false, "Fail instead of asking for missing values and use minimal defaults for unset tools")
-	flags.BoolVar(&options.skipInstall, "skip-install", false, "Do not install frontend packages")
+	flags.BoolVar(&options.skipInstall, "skip-install", false, "Do not install frontend packages or tidy backend modules")
 	flags.BoolVar(&options.skipGit, "skip-git", false, "Do not create a Git repository")
 	command.MarkFlagsMutuallyExclusive("owner", "module")
 
@@ -103,7 +109,7 @@ func runNew(cmd *cobra.Command, name string, options newOptions) error {
 		return err
 	}
 
-	destination, err := scaffold.Generate(scaffold.Options{
+	destination, err := scaffold.GenerateContext(cmd.Context(), scaffold.Options{
 		Name:      name,
 		Module:    module,
 		Directory: options.directory,
@@ -132,12 +138,7 @@ func runNew(cmd *cobra.Command, name string, options newOptions) error {
 		report(out, "Done: %s\n", step.name)
 	}
 
-	next := "\nNext:\n  cd %s\n  docker compose --profile dev up --build\n\nThen open http://localhost:3000."
-	if features.Backend.Mail {
-		next += " Development mail arrives in Mailpit at http://localhost:8025."
-	}
-
-	next += " If a port is taken, change it in .env.\n"
+	next := "\nNext:\n  cd %s\n  docker compose --profile dev up --build\n\nThen open http://localhost:3000. Development mail arrives in Mailpit at http://localhost:8025. If a port is taken, change it in .env.\n"
 	report(out, next, destination)
 
 	return nil
@@ -150,6 +151,42 @@ func buildFeatures(cmd *cobra.Command, options newOptions) (scaffold.Features, [
 	}
 
 	flags := cmd.Flags()
+	if flags.Changed("framework") || options.framework != "" {
+		framework, parseErr := scaffold.ParseFramework(options.framework)
+		if parseErr != nil {
+			return scaffold.Features{}, nil, parseErr
+		}
+
+		features.Backend.Framework = framework
+	}
+
+	if flags.Changed("database") || options.database != "" {
+		database, parseErr := scaffold.ParseDatabase(options.database)
+		if parseErr != nil {
+			return scaffold.Features{}, nil, parseErr
+		}
+
+		features.Backend.Database = database
+	}
+
+	if flags.Changed("queue") || options.queue != "" {
+		driver, parseErr := scaffold.ParseQueueDriver(options.queue)
+		if parseErr != nil {
+			return scaffold.Features{}, nil, parseErr
+		}
+
+		features.Backend.Queue = driver
+	}
+
+	if flags.Changed("search") || options.search != "" {
+		search, parseErr := scaffold.ParseSearchDriver(options.search)
+		if parseErr != nil {
+			return scaffold.Features{}, nil, parseErr
+		}
+
+		features.Backend.Search = search
+	}
+
 	if flags.Changed("tanstack") || len(options.tanstack) > 0 {
 		if err := scaffold.ApplyTanStackTools(&features, options.tanstack); err != nil {
 			return scaffold.Features{}, nil, err
@@ -166,15 +203,6 @@ func buildFeatures(cmd *cobra.Command, options newOptions) (scaffold.Features, [
 		if err := scaffold.ApplyBackendTools(&features, options.backend); err != nil {
 			return scaffold.Features{}, nil, err
 		}
-	}
-
-	if flags.Changed("queue") || options.queue != "" {
-		driver, err := scaffold.ParseQueueDriver(options.queue)
-		if err != nil {
-			return scaffold.Features{}, nil, err
-		}
-
-		features.Backend.Queue = driver
 	}
 
 	return features.Resolve()
@@ -206,6 +234,77 @@ func askMissing(cmd *cobra.Command, name *string, options *newOptions) error {
 	}
 
 	if !flags.Changed("preset") {
+		if !flags.Changed("framework") {
+			options.framework = string(scaffold.FrameworkNetHTTP)
+			groups = append(groups, huh.NewGroup(
+				huh.NewSelect[string]().
+					Title("Go HTTP framework (go-craft)").
+					Options(
+						huh.NewOption("Pure Go (net/http)", string(scaffold.FrameworkNetHTTP)),
+						huh.NewOption("Fiber", string(scaffold.FrameworkFiber)),
+						huh.NewOption("Gin", string(scaffold.FrameworkGin)),
+						huh.NewOption("Echo", string(scaffold.FrameworkEcho)),
+					).
+					Value(&options.framework),
+			))
+		}
+
+		if !flags.Changed("database") {
+			options.database = string(scaffold.DatabaseMySQL)
+			groups = append(groups, huh.NewGroup(
+				huh.NewSelect[string]().
+					Title("Database (go-craft)").
+					Options(
+						huh.NewOption("MySQL 9.7", string(scaffold.DatabaseMySQL)),
+						huh.NewOption("PostgreSQL 18", string(scaffold.DatabasePostgres)),
+						huh.NewOption("SQLite (embedded)", string(scaffold.DatabaseSQLite)),
+					).
+					Value(&options.database),
+			))
+		}
+
+		if !flags.Changed("queue") {
+			options.queue = string(scaffold.QueueNone)
+			groups = append(groups, huh.NewGroup(
+				huh.NewSelect[string]().
+					Title("Background queue & worker").
+					Description("Choose a queue backend for async jobs.").
+					Options(
+						huh.NewOption("None (synchronous mail)", string(scaffold.QueueNone)),
+						huh.NewOption("Database — SQL-backed queue", string(scaffold.QueueDatabase)),
+						huh.NewOption("Redis — Asynq + Redis container", string(scaffold.QueueRedis)),
+					).
+					Value(&options.queue),
+			))
+		}
+
+		if !flags.Changed("search") {
+			options.search = string(scaffold.SearchNone)
+			groups = append(groups, huh.NewGroup(
+				huh.NewSelect[string]().
+					Title("Search adapter").
+					Options(
+						huh.NewOption("None", string(scaffold.SearchNone)),
+						huh.NewOption("Elasticsearch 9", string(scaffold.SearchElasticsearch)),
+					).
+					Value(&options.search),
+			))
+		}
+
+		if !flags.Changed("backend") {
+			groups = append(groups, huh.NewGroup(
+				huh.NewMultiSelect[string]().
+					Title("Fullstack capabilities").
+					Description("go-craft Clean Architecture API with cookie sessions & Mailpit is always included.").
+					Options(
+						huh.NewOption("Auth UI — login, register, verification, dashboard (enables Query, Tailwind, shadcn/ui)", "auth"),
+						huh.NewOption("Scheduler — cron jobs (enables Queue if none selected)", "scheduler"),
+						huh.NewOption("GitHub Actions CI — lint, tests, vulnerability checks", "ci"),
+					).
+					Value(&options.backend),
+			))
+		}
+
 		if !flags.Changed("tanstack") {
 			groups = append(groups, huh.NewGroup(
 				huh.NewMultiSelect[string]().
@@ -235,37 +334,6 @@ func askMissing(cmd *cobra.Command, name *string, options *newOptions) error {
 						huh.NewOption("Playwright — browser E2E tests", "playwright"),
 					).
 					Value(&options.frontend),
-			))
-		}
-
-		if !flags.Changed("backend") {
-			groups = append(groups, huh.NewGroup(
-				huh.NewMultiSelect[string]().
-					Title("Backend capabilities").
-					Description("Go net/http Clean Architecture API is always included.").
-					Options(
-						huh.NewOption("Database — MySQL 9.7 + migrations", "database"),
-						huh.NewOption("Auth & Users — cookie sessions, CSRF, RBAC (enables Database, Mail, Query, shadcn/ui)", "auth"),
-						huh.NewOption("Mail — SMTP transport + Mailpit", "mail"),
-						huh.NewOption("Scheduler — cron jobs (enables Queue if none selected)", "scheduler"),
-						huh.NewOption("GitHub Actions CI — lint, tests, vulnerability checks", "ci"),
-					).
-					Value(&options.backend),
-			))
-		}
-
-		if !flags.Changed("queue") {
-			options.queue = string(scaffold.QueueNone)
-			groups = append(groups, huh.NewGroup(
-				huh.NewSelect[string]().
-					Title("Background queue & worker").
-					Description("Choose a queue backend for async jobs.").
-					Options(
-						huh.NewOption("None", string(scaffold.QueueNone)),
-						huh.NewOption("Database — MySQL-backed queue (enables Database)", string(scaffold.QueueDatabase)),
-						huh.NewOption("Redis — Asynq + Redis container", string(scaffold.QueueRedis)),
-					).
-					Value(&options.queue),
 			))
 		}
 	}

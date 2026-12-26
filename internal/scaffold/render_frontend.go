@@ -543,7 +543,7 @@ const startingPoints = [
   },
 <%- end%>
   {
-    path: 'backend/internal/adapter/http/router/router.go',
+    path: '<%.Features.BackendRouterPath%>',
     description: 'Every HTTP route the API serves.',
   },
 ]

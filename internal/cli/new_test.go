@@ -33,6 +33,9 @@ func TestNewRejectsIncompleteOrInvalidInput(t *testing.T) {
 		{"invalid owner", []string{"demo", "--owner=acme/team"}, "GitHub owner"},
 		{"owner and module", []string{"demo", "--owner=acme", "--module=example.com/demo"}, "none of the others can be"},
 		{"invalid preset", []string{"demo", "--owner=acme", "--preset=enterprise"}, "unknown preset"},
+		{"invalid framework", []string{"demo", "--owner=acme", "--framework=chi"}, "unknown framework"},
+		{"invalid database", []string{"demo", "--owner=acme", "--database=oracle"}, "unknown database"},
+		{"invalid search", []string{"demo", "--owner=acme", "--search=solr"}, "unknown search driver"},
 		{"invalid tanstack tool", []string{"demo", "--owner=acme", "--tanstack=charts"}, "unknown TanStack tool"},
 		{"invalid frontend tool", []string{"demo", "--owner=acme", "--frontend=webpack"}, "unknown frontend tool"},
 		{"invalid backend capability", []string{"demo", "--owner=acme", "--backend=kafka"}, "unknown backend capability"},
@@ -77,8 +80,8 @@ func TestNewDefaultsToMinimalInNoInteractionMode(t *testing.T) {
 		t.Fatalf("unexpected go.mod:\n%s", goMod)
 	}
 
-	if strings.Contains(string(goMod), "go-sql-driver/mysql") {
-		t.Fatalf("minimal go.mod should not include mysql:\n%s", goMod)
+	if !strings.Contains(string(goMod), "go-sqlite3/gormlite") {
+		t.Fatalf("minimal go.mod should include sqlite:\n%s", goMod)
 	}
 
 	if !strings.Contains(out, "TanStack: core only") {
@@ -96,10 +99,13 @@ func TestNewSupportsCustomToolSelectionAndDependencyResolution(t *testing.T) {
 	out, err := execute(
 		"new", "demo",
 		"--owner=acme",
+		"--framework=gin",
+		"--database=postgres",
+		"--queue=redis",
+		"--search=elasticsearch",
 		"--tanstack=form,table,store",
 		"--frontend=biome",
 		"--backend=auth",
-		"--queue=redis",
 		"--no-interaction",
 		"--skip-install",
 		"--skip-git",
@@ -113,8 +119,19 @@ func TestNewSupportsCustomToolSelectionAndDependencyResolution(t *testing.T) {
 		t.Fatalf("expected auto-enabled dependency note:\n%s", out)
 	}
 
-	if !strings.Contains(out, "Mailpit") {
-		t.Fatalf("expected Mailpit hint when mail is enabled:\n%s", out)
+	if !strings.Contains(out, "framework:gin") || !strings.Contains(out, "database:postgres") || !strings.Contains(out, "search:elasticsearch") {
+		t.Fatalf("expected go-craft choices in summary:\n%s", out)
+	}
+
+	goMod, err := os.ReadFile(filepath.Join(directory, "demo", "backend", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{"github.com/gin-gonic/gin", "gorm.io/driver/postgres", "github.com/hibiken/asynq", "github.com/elastic/go-elasticsearch/v9"} {
+		if !strings.Contains(string(goMod), want) {
+			t.Errorf("backend go.mod missing %q", want)
+		}
 	}
 
 	pkg, err := os.ReadFile(filepath.Join(directory, "demo", "frontend", "package.json"))
@@ -141,8 +158,8 @@ func TestNewSupportsFullPreset(t *testing.T) {
 		t.Fatalf("expected full preset to keep embedded bun.lock: %v", err)
 	}
 
-	if !strings.Contains(out, "queue:database") {
-		t.Fatalf("expected full preset summary to list queue:database:\n%s", out)
+	if !strings.Contains(out, "database:mysql") || !strings.Contains(out, "queue:database") {
+		t.Fatalf("expected full preset summary to list database:mysql and queue:database:\n%s", out)
 	}
 }
 
