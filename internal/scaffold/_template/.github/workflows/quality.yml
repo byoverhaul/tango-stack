@@ -1,0 +1,105 @@
+name: quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.27.5"
+  GOLANGCI_LINT_VERSION: v2.16.0
+  BUN_VERSION: "1.4.5"
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: backend/go.sum
+      - run: go vet ./...
+      - run: go test -race ./...
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          working-directory: backend
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  backend-integration:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      mysql:
+        image: mysql:9.7
+        env:
+          MYSQL_ROOT_PASSWORD: test-password
+          MYSQL_DATABASE: db_name
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -ptest-password"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    env:
+      QUEUE_TEST_MYSQL_DSN: root:test-password@tcp(localhost:3306)/db_name?parseTime=true
+      USER_TEST_MYSQL_DSN: root:test-password@tcp(localhost:3306)/db_name?parseTime=true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: backend/go.sum
+      - run: go install -tags mysql github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1
+      - run: migrate -database 'mysql://root:test-password@tcp(localhost:3306)/db_name' -path internal/adapter/mysql/migrations up
+      - run: make test-integration
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: frontend/.nvmrc
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun run typecheck
+      - run: bun run test
+      - run: bun audit
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      # The prod profile rejects the placeholder secrets in .env.example.
+      - run: |
+          cp .env.example .env
+          echo "AUTH_JWT_ACCESS_SECRET=$(openssl rand -hex 32)" >> .env
+          echo "AUTH_JWT_REFRESH_SECRET=$(openssl rand -hex 32)" >> .env
+      - run: docker compose --profile prod --profile mailpit up --build --detach --wait
+      - working-directory: frontend
+        env:
+          E2E_BASE_URL: http://localhost:8088
+        run: |
+          bun install --frozen-lockfile
+          bunx playwright install --with-deps chromium
+          bun run test:e2e
+      - if: failure()
+        run: docker compose --profile prod logs --tail=100

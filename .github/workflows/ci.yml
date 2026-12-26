@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.27.5"
+  BUN_VERSION: "1.4.5"
+
+jobs:
+  generator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - run: go vet ./...
+      - run: go test ./...
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+
+  generated-minimal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: go run ./cmd/tango-stack new minimal --owner=acme --no-interaction --skip-install --directory="$RUNNER_TEMP"
+      - working-directory: ${{ runner.temp }}/minimal/frontend
+        run: |
+          bun install
+          bun run typecheck
+          bun run build
+
+  generated-project:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: go run ./cmd/tango-stack new generated --owner=acme --preset=full --no-interaction --skip-install --directory="$RUNNER_TEMP"
+      - working-directory: ${{ runner.temp }}/generated/frontend
+        run: |
+          bun install --frozen-lockfile
+          bun run check
+          bun run typecheck
+          bun run test
+      - working-directory: ${{ runner.temp }}/generated
+        run: docker compose --profile prod --profile mailpit up --build --detach --wait
+      - working-directory: ${{ runner.temp }}/generated/frontend
+        env:
+          E2E_BASE_URL: http://localhost:8088
+        run: |
+          bunx playwright install --with-deps chromium
+          bun run test:e2e
+      - if: failure()
+        run: docker compose --profile prod logs --tail=100
+        working-directory: ${{ runner.temp }}/generated
