@@ -94,6 +94,11 @@ func (r *HandlerRegistry) Register(jobType string, handler Handler) error {
 	return nil
 }
 
+func (r *HandlerRegistry) Lookup(jobType string) (Handler, bool) {
+	handler, ok := r.handlers[jobType]
+	return handler, ok
+}
+
 func (r *HandlerRegistry) Handlers() map[string]Handler {
 	handlers := make(map[string]Handler, len(r.handlers))
 	for jobType, handler := range r.handlers {

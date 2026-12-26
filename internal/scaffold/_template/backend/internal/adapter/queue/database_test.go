@@ -90,3 +90,12 @@ func TestDispatchLocksPreserveTaskAndUniqueSemantics(t *testing.T) {
 		t.Fatal("unique lock must expire")
 	}
 }
+
+func TestUniqueQueueNamesExcludesNonPositiveWeights(t *testing.T) {
+	got := uniqueQueueNames(map[string]int{"mail": 2, "default": 3, "disabled": 0, "negative": -1})
+
+	want := []string{"default", "mail"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("unique queues = %v, want %v", got, want)
+	}
+}

@@ -31,4 +31,12 @@ func TestHandlerRegistryReturnsCopy(t *testing.T) {
 	if len(registry.Handlers()) != 1 {
 		t.Fatal("registry was mutated through returned map")
 	}
+
+	if handler, ok := registry.Lookup("example"); !ok || handler == nil {
+		t.Fatal("expected Lookup to find registered handler")
+	}
+
+	if _, ok := registry.Lookup("missing"); ok {
+		t.Fatal("expected Lookup to return false for unknown job type")
+	}
 }

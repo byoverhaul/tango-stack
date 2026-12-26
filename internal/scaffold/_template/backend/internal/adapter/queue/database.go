@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
@@ -30,6 +31,8 @@ const (
 	jobStatusCompleted = "completed"
 	defaultMaxRetry    = 25
 	cleanupInterval    = 30 * time.Second
+	cleanupLockBatch   = 500
+	statsFlushInterval = 2 * time.Second
 )
 
 type DatabaseDispatcher struct {
@@ -42,14 +45,23 @@ type DatabaseWorker struct {
 	cfg             config.QueueConfig
 	registry        *queue.HandlerRegistry
 	weightedQueues  []string
+	uniqueQueues    []string
 	pollInterval    time.Duration
 	reservation     time.Duration
+	reclaimInterval time.Duration
 	shutdownTimeout time.Duration
 	logger          *slog.Logger
 	clock           appclock.Clock
 
 	cleanupMu   sync.Mutex
 	nextCleanup time.Time
+
+	reclaimMu   sync.Mutex
+	nextReclaim time.Time
+
+	statsMu      sync.Mutex
+	pendingStats map[string]int64
+	batchedStats atomic.Bool
 }
 
 type DatabaseInspector struct {
@@ -163,17 +175,23 @@ func NewDatabaseWorker(db *sql.DB, cfg config.QueueConfig, registry *queue.Handl
 	}
 
 	weighted := weightedQueueNames(cfg.Queues)
+	unique := uniqueQueueNames(cfg.Queues)
+	reservation := time.Duration(cfg.Database.ReservationSeconds) * time.Second
+	reclaimInterval := max(reservation/3, 5*time.Second)
 
 	return &DatabaseWorker{
 		db:              db,
 		cfg:             cfg,
 		registry:        registry,
 		weightedQueues:  weighted,
+		uniqueQueues:    unique,
 		pollInterval:    time.Duration(cfg.Database.PollIntervalMilliseconds) * time.Millisecond,
-		reservation:     time.Duration(cfg.Database.ReservationSeconds) * time.Second,
+		reservation:     reservation,
+		reclaimInterval: reclaimInterval,
 		shutdownTimeout: time.Duration(cfg.ShutdownSeconds) * time.Second,
 		logger:          logger,
 		clock:           appclock.Real{},
+		pendingStats:    make(map[string]int64),
 	}
 }
 
@@ -191,15 +209,27 @@ func (w *DatabaseWorker) Run(ctx context.Context) error {
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	var workers sync.WaitGroup
-	for index := 0; index < w.cfg.Concurrency; index++ {
-		workers.Add(1)
-		go func(offset int) {
-			defer workers.Done()
+	w.batchedStats.Store(true)
+	defer func() {
+		w.batchedStats.Store(false)
+		w.flushStats(context.Background())
+	}()
 
-			w.runLoop(workerCtx, offset)
-		}(index)
-	}
+	statsDone := make(chan struct{})
+	go w.runStatsFlusher(workerCtx, statsDone)
+
+	concurrency := max(w.cfg.Concurrency, 1)
+	sem := make(chan struct{}, concurrency)
+
+	var workers sync.WaitGroup
+
+	workers.Add(1)
+
+	go func() {
+		defer workers.Done()
+
+		w.pollLoop(workerCtx, sem, &workers)
+	}()
 
 	<-ctx.Done()
 	cancel()
@@ -208,6 +238,7 @@ func (w *DatabaseWorker) Run(ctx context.Context) error {
 
 	go func() {
 		workers.Wait()
+		<-statsDone
 		close(done)
 	}()
 
@@ -223,58 +254,112 @@ func (w *DatabaseWorker) Run(ctx context.Context) error {
 	return nil
 }
 
-func (w *DatabaseWorker) runLoop(ctx context.Context, offset int) {
-	index := offset % len(w.weightedQueues)
-	emptyReserves := 0
+func (w *DatabaseWorker) pollLoop(ctx context.Context, sem chan struct{}, workers *sync.WaitGroup) {
+	index := 0
+	emptyQueues := make(map[string]struct{}, len(w.uniqueQueues))
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		default:
+		case sem <- struct{}{}:
 		}
 
-		job, err := w.reserve(ctx, w.weightedQueues[index])
+		queueName := w.weightedQueues[index]
 		index = (index + 1) % len(w.weightedQueues)
 
-		if err != nil || job == nil {
-			if err != nil && !errors.Is(err, context.Canceled) {
-				w.logger.ErrorContext(ctx, "database queue reservation failed", "error", err)
-			}
+		if _, empty := emptyQueues[queueName]; empty {
+			<-sem
 
-			emptyReserves++
-			if err == nil && emptyReserves < len(w.weightedQueues) {
-				continue
-			}
+			if len(emptyQueues) >= len(w.uniqueQueues) {
+				clear(emptyQueues)
 
-			emptyReserves = 0
-
-			timer := time.NewTimer(w.pollInterval)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
+				if !sleepContext(ctx, w.pollInterval) {
+					return
+				}
 			}
 
 			continue
 		}
 
-		emptyReserves = 0
+		job, err := w.reserve(ctx, queueName)
+		if err != nil || job == nil {
+			<-sem
 
-		w.process(ctx, job)
+			if err != nil && !errors.Is(err, context.Canceled) {
+				w.logger.ErrorContext(ctx, "database queue reservation failed", "error", err)
+
+				clear(emptyQueues)
+
+				if !sleepContext(ctx, w.pollInterval) {
+					return
+				}
+
+				continue
+			}
+
+			emptyQueues[queueName] = struct{}{}
+			if len(emptyQueues) >= len(w.uniqueQueues) {
+				clear(emptyQueues)
+
+				if !sleepContext(ctx, w.pollInterval) {
+					return
+				}
+			}
+
+			continue
+		}
+
+		clear(emptyQueues)
+
+		workers.Add(1)
+
+		go func(reserved *databaseJob) {
+			defer workers.Done()
+			defer func() { <-sem }()
+
+			w.process(ctx, reserved)
+		}(job)
+	}
+}
+
+func sleepContext(ctx context.Context, duration time.Duration) bool {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
 func (w *DatabaseWorker) reserve(ctx context.Context, queueName string) (*databaseJob, error) {
 	now := w.clock.Now()
 	w.maybeCleanup(ctx, now)
+	w.maybeReclaimLeases(ctx, now)
 
 	return reserveDatabaseJob(ctx, w.db, queueName, now, w.reservation)
 }
 
+func (w *DatabaseWorker) maybeReclaimLeases(ctx context.Context, now time.Time) {
+	w.reclaimMu.Lock()
+	if now.Before(w.nextReclaim) {
+		w.reclaimMu.Unlock()
+		return
+	}
+
+	w.nextReclaim = now.Add(w.reclaimInterval)
+	w.reclaimMu.Unlock()
+
+	if err := reclaimExpiredLeases(ctx, w.db, now); err != nil && !errors.Is(err, context.Canceled) {
+		w.logger.WarnContext(ctx, "database queue lease reclaim failed", "error", err)
+	}
+}
+
 func (w *DatabaseWorker) process(workerCtx context.Context, job *databaseJob) {
-	handler, ok := w.registry.Handlers()[job.Type]
+	handler, ok := w.registry.Lookup(job.Type)
 	if !ok {
 		if err := w.fail(job, fmt.Errorf("no handler registered for %q", job.Type)); err != nil {
 			w.logger.ErrorContext(workerCtx, "database queue failure transition failed", "job_id", job.ID, "error", err)
@@ -355,8 +440,9 @@ func (w *DatabaseWorker) heartbeat(ctx context.Context, job *databaseJob, done <
 func (w *DatabaseWorker) complete(job *databaseJob) error {
 	now := w.clock.Now()
 	ctx := context.Background()
+	completed := false
 
-	return withTx(ctx, w.db, func(tx *sql.Tx) error {
+	err := withTx(ctx, w.db, func(tx *sql.Tx) error {
 		var (
 			result sql.Result
 			err    error
@@ -393,15 +479,74 @@ func (w *DatabaseWorker) complete(job *databaseJob) error {
 			}
 		}
 
-		_, err = tx.ExecContext(
-			ctx,
-			`INSERT INTO queue_stats (queue, processed_total) VALUES (?, 1)
-			ON DUPLICATE KEY UPDATE processed_total = processed_total + 1`,
-			job.Queue,
-		)
+		completed = true
 
-		return err
+		return nil
 	})
+	if err != nil || !completed {
+		return err
+	}
+
+	w.recordProcessed(job.Queue)
+
+	if !w.batchedStats.Load() {
+		w.flushStats(ctx)
+	}
+
+	return nil
+}
+
+func (w *DatabaseWorker) recordProcessed(queueName string) {
+	w.statsMu.Lock()
+	w.pendingStats[queueName]++
+	w.statsMu.Unlock()
+}
+
+func (w *DatabaseWorker) runStatsFlusher(ctx context.Context, done chan<- struct{}) {
+	defer close(done)
+
+	ticker := time.NewTicker(statsFlushInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			w.flushStats(ctx)
+		}
+	}
+}
+
+func (w *DatabaseWorker) flushStats(ctx context.Context) {
+	w.statsMu.Lock()
+	if len(w.pendingStats) == 0 {
+		w.statsMu.Unlock()
+		return
+	}
+
+	snapshot := w.pendingStats
+	w.pendingStats = make(map[string]int64, len(snapshot))
+	w.statsMu.Unlock()
+
+	for queueName, delta := range snapshot {
+		if delta <= 0 {
+			continue
+		}
+
+		if _, err := w.db.ExecContext(
+			ctx,
+			`INSERT INTO queue_stats (queue, processed_total) VALUES (?, ?)
+			ON DUPLICATE KEY UPDATE processed_total = processed_total + ?`,
+			queueName, delta, delta,
+		); err != nil {
+			w.logger.WarnContext(ctx, "database queue stats flush failed", "queue", queueName, "error", err)
+
+			w.statsMu.Lock()
+			w.pendingStats[queueName] += delta
+			w.statsMu.Unlock()
+		}
+	}
 }
 
 func (w *DatabaseWorker) maybeCleanup(ctx context.Context, now time.Time) {
@@ -417,7 +562,7 @@ func (w *DatabaseWorker) maybeCleanup(ctx context.Context, now time.Time) {
 }
 
 func (w *DatabaseWorker) cleanup(ctx context.Context, now time.Time) {
-	if _, err := w.db.ExecContext(ctx, `DELETE FROM queue_locks WHERE expires_at <= ?`, now); err != nil {
+	if _, err := w.db.ExecContext(ctx, `DELETE FROM queue_locks WHERE expires_at <= ? LIMIT ?`, now, cleanupLockBatch); err != nil {
 		w.logger.WarnContext(ctx, "database queue lock cleanup failed", "error", err)
 	}
 
@@ -831,6 +976,19 @@ func weightedQueueNames(queues map[string]int) []string {
 	}
 
 	return weighted
+}
+
+func uniqueQueueNames(queues map[string]int) []string {
+	names := make([]string, 0, len(queues))
+	for name, weight := range queues {
+		if weight > 0 {
+			names = append(names, name)
+		}
+	}
+
+	sort.Strings(names)
+
+	return names
 }
 
 func retryDelay(attempt int) time.Duration {
