@@ -23,7 +23,9 @@ func (s *userServiceListSpy) List(_ context.Context, opts user.ListOptions) (use
 	return s.result, nil
 }
 func (*userServiceListSpy) GetByID(context.Context, int) (*user.User, error)         { return nil, nil }
-func (*userServiceListSpy) UpdateProfile(context.Context, int, string, string) error { return nil }
+func (*userServiceListSpy) UpdateProfile(_ context.Context, id int, username, email string) (*user.User, error) {
+	return &user.User{ID: id, Username: username, Email: email}, nil
+}
 func (*userServiceListSpy) ChangePassword(context.Context, int, string, string) error {
 	return nil
 }

@@ -15,11 +15,11 @@ export const sessionQueryOptions = queryOptions({
   queryKey: ['session'],
   retry: false,
   staleTime: 60_000,
-  queryFn: async (): Promise<SessionUser | null> => {
+  queryFn: async ({ signal }): Promise<SessionUser | null> => {
     if (!hasSessionCookie()) return null
 
     try {
-      return await fetchMe()
+      return await fetchMe(signal)
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) return null
       throw error

@@ -698,6 +698,7 @@ export class ApiError extends Error {
 interface ApiFetchOptions {
   method?: string
   body?: unknown
+  signal?: AbortSignal
 }
 
 function isErrorPayload(value: unknown): value is { error: string } {
@@ -711,7 +712,7 @@ function isErrorPayload(value: unknown): value is { error: string } {
 
 export async function apiFetch<T>(
   path: string,
-  { method = 'GET', body }: ApiFetchOptions = {},
+  { method = 'GET', body, signal }: ApiFetchOptions = {},
 ): Promise<T> {
   const headers: Record<string, string> = {}
   if (body !== undefined) headers['Content-Type'] = 'application/json'
@@ -720,6 +721,7 @@ export async function apiFetch<T>(
     method,
     headers,
     credentials: 'include',
+    signal,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   })
 

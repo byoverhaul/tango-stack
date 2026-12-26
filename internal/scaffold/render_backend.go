@@ -298,9 +298,10 @@ const backendConfigYAMLTmpl = `app:
 database:
   host: db
   port: 3306
-  user: root
+  user: app
   password: ""
   name: db_name
+  tls: ""
   max_open_conns: 20
   max_idle_conns: 20
   conn_max_lifetime: 5m
@@ -326,6 +327,7 @@ redis:
   address: redis:6379
   password: ""
   db: 0
+  tls: false
 <%- end%>
 <%- if .Features.HasQueue%>
 
@@ -376,7 +378,7 @@ const backendMakefileTmpl = `-include ../.env
 export
 <%- if .Features.Backend.Database%>
 
-DATABASE_USER ?= root
+DATABASE_USER ?= app
 DATABASE_NAME ?= db_name
 export MYSQL_URL ?= mysql://$(DATABASE_USER):$(DATABASE_PASSWORD)@tcp(db:3306)/$(DATABASE_NAME)
 
@@ -1629,6 +1631,7 @@ type DatabaseConfig struct {
 	User            string        ` + "`mapstructure:\"user\"`" + `
 	Password        string        ` + "`mapstructure:\"password\"`" + `
 	Name            string        ` + "`mapstructure:\"name\"`" + `
+	TLS             string        ` + "`mapstructure:\"tls\"`" + `
 	MaxOpenConns    int           ` + "`mapstructure:\"max_open_conns\"`" + `
 	MaxIdleConns    int           ` + "`mapstructure:\"max_idle_conns\"`" + `
 	ConnMaxLifetime time.Duration ` + "`mapstructure:\"conn_max_lifetime\"`" + `
@@ -1657,6 +1660,7 @@ type RedisConfig struct {
 	Address  string ` + "`mapstructure:\"address\"`" + `
 	Password string ` + "`mapstructure:\"password\"`" + `
 	DB       int    ` + "`mapstructure:\"db\"`" + `
+	TLS      bool   ` + "`mapstructure:\"tls\"`" + `
 }
 <%- end%>
 <%- if .Features.HasQueue%>
@@ -1775,7 +1779,7 @@ func Load() (*Config, error) {
 <%- end%>
 <%- if .Features.Backend.Mail%>
 
-	if err := normalizeMailConfig(&config.Mail); err != nil {
+	if err := normalizeMailConfig(config.App.Environment, &config.Mail); err != nil {
 		return nil, err
 	}
 <%- end%>
@@ -1811,7 +1815,7 @@ var configKeys = []string{
 	"app.frontend_url",
 <%- end%>
 <%- if .Features.Backend.Database%>
-	"database.host", "database.port", "database.user", "database.password", "database.name",
+	"database.host", "database.port", "database.user", "database.password", "database.name", "database.tls",
 	"database.max_open_conns", "database.max_idle_conns", "database.conn_max_lifetime", "database.conn_max_idle_time",
 <%- end%>
 <%- if .Features.Backend.Auth%>
@@ -1820,7 +1824,7 @@ var configKeys = []string{
 	"auth.frontend_url", "auth.cookie_secure",
 <%- end%>
 <%- if .Features.HasRedisQueue%>
-	"redis.address", "redis.password", "redis.db",
+	"redis.address", "redis.password", "redis.db", "redis.tls",
 <%- end%>
 <%- if .Features.HasQueue%>
 	"queue.driver", "queue.concurrency", "queue.shutdown_seconds", "queue.queues",
@@ -2055,7 +2059,7 @@ func normalizeLoggingConfig(logging *LoggingConfig) error {
 }
 <%- if .Features.Backend.Mail%>
 
-func normalizeMailConfig(mail *MailConfig) error {
+func normalizeMailConfig(environment string, mail *MailConfig) error {
 	mail.Host = strings.TrimSpace(mail.Host)
 	if mail.Host == "" {
 		mail.Host = "localhost"
@@ -2074,6 +2078,10 @@ func normalizeMailConfig(mail *MailConfig) error {
 	case MailEncryptionNone, MailEncryptionStartTLS, MailEncryptionTLS:
 	default:
 		return fmt.Errorf("unsupported mail encryption %q", mail.Encryption)
+	}
+
+	if isProduction(environment) && mail.Encryption == MailEncryptionNone && strings.TrimSpace(mail.Username) != "" {
+		return fmt.Errorf("authenticated SMTP requires starttls or tls in production")
 	}
 
 	mail.FromAddress = strings.TrimSpace(mail.FromAddress)
@@ -2095,6 +2103,13 @@ func normalizeMailConfig(mail *MailConfig) error {
 <%- if .Features.Backend.Database%>
 
 func normalizeDatabaseConfig(database *DatabaseConfig) error {
+	database.TLS = strings.ToLower(strings.TrimSpace(database.TLS))
+	switch database.TLS {
+	case "", "false", "preferred", "true", "skip-verify":
+	default:
+		return fmt.Errorf("unsupported database tls mode %q", database.TLS)
+	}
+
 	if database.MaxOpenConns < 0 {
 		return fmt.Errorf("database max_open_conns must not be negative")
 	}
@@ -2345,7 +2360,7 @@ func TestNormalizeQueueConfigDefaultsAndValidation(t *testing.T) {
 
 func TestNormalizeMailConfigDefaultsAndValidation(t *testing.T) {
 	cfg := MailConfig{}
-	if err := normalizeMailConfig(&cfg); err != nil {
+	if err := normalizeMailConfig("development", &cfg); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2353,12 +2368,20 @@ func TestNormalizeMailConfigDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("unexpected SMTP defaults: %+v", cfg)
 	}
 
-	if err := normalizeMailConfig(&MailConfig{Encryption: "ssl"}); err == nil {
+	if err := normalizeMailConfig("development", &MailConfig{Encryption: "ssl"}); err == nil {
 		t.Fatal("expected unsupported encryption error")
 	}
 
-	if err := normalizeMailConfig(&MailConfig{FromAddress: "not-an-email"}); err == nil {
+	if err := normalizeMailConfig("development", &MailConfig{FromAddress: "not-an-email"}); err == nil {
 		t.Fatal("expected invalid from address error")
+	}
+
+	if err := normalizeMailConfig("production", &MailConfig{Username: "smtp-user", Encryption: MailEncryptionNone}); err == nil {
+		t.Fatal("expected plaintext authenticated SMTP to be rejected in production")
+	}
+
+	if err := normalizeMailConfig("production", &MailConfig{Username: "smtp-user", Encryption: MailEncryptionStartTLS}); err != nil {
+		t.Fatalf("unexpected error for starttls in production: %v", err)
 	}
 }
 <%- end%>
@@ -2441,6 +2464,7 @@ func TestNormalizeDatabaseConfigDefaultsAndValidation(t *testing.T) {
 		{name: "negative max open", cfg: DatabaseConfig{MaxOpenConns: -1}},
 		{name: "idle exceeds open", cfg: DatabaseConfig{MaxOpenConns: 10, MaxIdleConns: 11}},
 		{name: "idle time exceeds lifetime", cfg: DatabaseConfig{ConnMaxLifetime: time.Minute, ConnMaxIdleTime: 2 * time.Minute}},
+		{name: "invalid tls mode", cfg: DatabaseConfig{TLS: "required"}},
 	}
 
 	for _, test := range invalid {
@@ -2687,7 +2711,9 @@ func (u *usersFake) GetByID(_ context.Context, id int) (*user.User, error) {
 		TokenVersion: 1, EmailVerifiedAt: &u.verified,
 	}, nil
 }
-func (*usersFake) UpdateProfile(context.Context, int, string, string) error  { return nil }
+func (*usersFake) UpdateProfile(_ context.Context, id int, username, email string) (*user.User, error) {
+	return &user.User{ID: id, Username: username, Email: email}, nil
+}
 func (*usersFake) ChangePassword(context.Context, int, string, string) error { return nil }
 func (*usersFake) ChangeRole(context.Context, int, int, string) error        { return nil }
 func (*usersFake) Delete(context.Context, int, int) error                    { return nil }

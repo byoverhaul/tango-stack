@@ -36,7 +36,9 @@ func (r *repositoryFake) GetByID(context.Context, int) (*User, error) {
 	return &copy, nil
 }
 func (r *repositoryFake) CountAdmins(context.Context) (int64, error)             { return 1, nil }
-func (*repositoryFake) UpdateProfile(context.Context, int, string, string) error { return nil }
+func (*repositoryFake) UpdateProfile(_ context.Context, id int, username, email string) (*User, error) {
+	return &User{ID: id, Username: username, Email: email}, nil
+}
 func (r *repositoryFake) ChangePassword(_ context.Context, _ int, hash string) error {
 	r.changedHash = hash
 	return nil

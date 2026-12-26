@@ -14,7 +14,7 @@ type UserService interface {
 	Create(context.Context, *user.User) error
 	List(context.Context, user.ListOptions) (user.ListResult, error)
 	GetByID(context.Context, int) (*user.User, error)
-	UpdateProfile(context.Context, int, string, string) error
+	UpdateProfile(context.Context, int, string, string) (*user.User, error)
 	ChangePassword(context.Context, int, string, string) error
 	ChangeRole(context.Context, int, int, string) error
 	Delete(context.Context, int, int) error
@@ -190,19 +190,17 @@ func (h *UserHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	username, email := profileValues(req, current)
-	if err := h.users.UpdateProfile(r.Context(), id, username, email); err != nil {
-		writeDomainError(w, err)
-		return
-	}
 
-	if err := h.verification.SendVerificationForUser(r.Context(), id); err != nil {
-		h.logger.WarnContext(r.Context(), "send verification failed", "user_id", id, "error", err)
-	}
-
-	updated, err := h.users.GetByID(r.Context(), id)
+	updated, err := h.users.UpdateProfile(r.Context(), id, username, email)
 	if err != nil {
 		writeDomainError(w, err)
 		return
+	}
+
+	if updated.PendingEmail != "" && updated.PendingEmail != current.PendingEmail {
+		if err := h.verification.SendVerificationForUser(r.Context(), id); err != nil {
+			h.logger.WarnContext(r.Context(), "send verification failed", "user_id", id, "error", err)
+		}
 	}
 
 	writeJSON(w, http.StatusOK, toUserResponse(updated))
@@ -222,19 +220,17 @@ func (h *UserHandler) UpdateSelf(w http.ResponseWriter, r *http.Request) {
 	}
 
 	username, email := profileValues(req, account)
-	if err := h.users.UpdateProfile(r.Context(), account.ID, username, email); err != nil {
-		writeDomainError(w, err)
-		return
-	}
 
-	if err := h.verification.SendVerificationForUser(r.Context(), account.ID); err != nil {
-		h.logger.WarnContext(r.Context(), "send verification failed", "user_id", account.ID, "error", err)
-	}
-
-	updated, err := h.users.GetByID(r.Context(), account.ID)
+	updated, err := h.users.UpdateProfile(r.Context(), account.ID, username, email)
 	if err != nil {
 		writeDomainError(w, err)
 		return
+	}
+
+	if updated.PendingEmail != "" && updated.PendingEmail != account.PendingEmail {
+		if err := h.verification.SendVerificationForUser(r.Context(), account.ID); err != nil {
+			h.logger.WarnContext(r.Context(), "send verification failed", "user_id", account.ID, "error", err)
+		}
 	}
 
 	writeJSON(w, http.StatusOK, toUserResponse(updated))

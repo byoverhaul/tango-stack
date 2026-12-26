@@ -28,6 +28,7 @@ export class ApiError extends Error {
 interface ApiFetchOptions {
   method?: string
   body?: unknown
+  signal?: AbortSignal
 }
 
 function isErrorPayload(value: unknown): value is { error: string } {
@@ -79,6 +80,7 @@ function rawFetch(
   path: string,
   method: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<Response> {
   const headers: Record<string, string> = {}
   if (body !== undefined) headers['Content-Type'] = 'application/json'
@@ -92,6 +94,7 @@ function rawFetch(
     method,
     headers,
     credentials: 'include',
+    signal,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   })
 }
@@ -102,16 +105,16 @@ function rawFetch(
  */
 export async function apiFetch<T>(
   path: string,
-  { method = 'GET', body }: ApiFetchOptions = {},
+  { method = 'GET', body, signal }: ApiFetchOptions = {},
 ): Promise<T> {
-  let response = await rawFetch(path, method, body)
+  let response = await rawFetch(path, method, body, signal)
 
   if (
     response.status === 401 &&
     !NO_REFRESH_PATHS.has(path) &&
     (await ensureRefreshed())
   ) {
-    response = await rawFetch(path, method, body)
+    response = await rawFetch(path, method, body, signal)
   }
 
   if (!response.ok) {

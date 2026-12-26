@@ -44,7 +44,9 @@ func (u *usersFake) GetByID(_ context.Context, id int) (*user.User, error) {
 		TokenVersion: 1, EmailVerifiedAt: &u.verified,
 	}, nil
 }
-func (*usersFake) UpdateProfile(context.Context, int, string, string) error  { return nil }
+func (*usersFake) UpdateProfile(_ context.Context, id int, username, email string) (*user.User, error) {
+	return &user.User{ID: id, Username: username, Email: email}, nil
+}
 func (*usersFake) ChangePassword(context.Context, int, string, string) error { return nil }
 func (*usersFake) ChangeRole(context.Context, int, int, string) error        { return nil }
 func (*usersFake) Delete(context.Context, int, int) error                    { return nil }

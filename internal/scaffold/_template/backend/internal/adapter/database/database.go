@@ -22,6 +22,15 @@ func Open(ctx context.Context, cfg config.DatabaseConfig, logger *slog.Logger) (
 	dsn.ParseTime = true
 	dsn.Collation = "utf8mb4_unicode_ci"
 	dsn.Loc = time.UTC
+	dsn.InterpolateParams = true
+	dsn.RejectReadOnly = true
+	dsn.Timeout = 5 * time.Second
+	dsn.ReadTimeout = 10 * time.Second
+	dsn.WriteTimeout = 10 * time.Second
+
+	if cfg.TLS != "" && cfg.TLS != "false" {
+		dsn.TLSConfig = cfg.TLS
+	}
 
 	pool := mysqladapter.PoolConfig{
 		MaxOpenConns:    cfg.MaxOpenConns,

@@ -13,8 +13,8 @@ interface MessageResponse {
   message: string
 }
 
-export function fetchMe() {
-  return apiFetch<SessionUser>('/api/auth/me')
+export function fetchMe(signal?: AbortSignal) {
+  return apiFetch<SessionUser>('/api/auth/me', { signal })
 }
 
 export function loginRequest(credentials: { email: string; password: string }) {

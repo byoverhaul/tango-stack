@@ -18,7 +18,10 @@ const (
 	MaxLimit     = 100
 )
 
-var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{3,50}$`)
+var (
+	usernamePattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{3,50}$`)
+	unicode15Assigned = rangetable.Assigned("15.0.0")
+)
 
 type ListOptions struct {
 	Page         int
@@ -38,7 +41,7 @@ type Repository interface {
 	List(context.Context, ListOptions) (ListResult, error)
 	GetByID(context.Context, int) (*User, error)
 	CountAdmins(context.Context) (int64, error)
-	UpdateProfile(context.Context, int, string, string) error
+	UpdateProfile(context.Context, int, string, string) (*User, error)
 	ChangePassword(context.Context, int, string) error
 	ChangeRole(context.Context, int, int, Role) error
 	Delete(context.Context, int) error
@@ -99,22 +102,13 @@ func (s *Service) GetByID(ctx context.Context, id int) (*User, error) {
 	return s.repo.GetByID(ctx, id)
 }
 
-func (s *Service) UpdateProfile(ctx context.Context, id int, username, email string) error {
-	account, err := s.repo.GetByID(ctx, id)
-	if err != nil {
-		return err
+func (s *Service) UpdateProfile(ctx context.Context, id int, username, email string) (*User, error) {
+	candidate := &User{Username: username, Email: email}
+	if err := NormalizeAndValidate(candidate, false); err != nil {
+		return nil, err
 	}
 
-	if err := account.UpdateProfile(username, email); err != nil {
-		return err
-	}
-
-	nextEmail := account.Email
-	if account.PendingEmail != "" {
-		nextEmail = account.PendingEmail
-	}
-
-	return s.repo.UpdateProfile(ctx, id, account.Username, nextEmail)
+	return s.repo.UpdateProfile(ctx, id, candidate.Username, candidate.Email)
 }
 
 func (s *Service) ChangePassword(ctx context.Context, id int, currentPassword, newPassword string) error {
@@ -155,36 +149,6 @@ func (s *Service) ChangeRole(ctx context.Context, actorID, targetID int, role st
 		return ErrForbidden
 	}
 
-	actor, err := s.repo.GetByID(ctx, actorID)
-	if err != nil || actor == nil || !actor.IsAdmin() {
-		return ErrForbidden
-	}
-
-	target, err := s.repo.GetByID(ctx, targetID)
-	if err != nil {
-		return err
-	}
-
-	if parsedRole == RoleAdmin && !target.CanPromote() {
-		return ErrForbidden
-	}
-
-	wasAdmin := target.IsAdmin()
-	if wasAdmin && parsedRole != RoleAdmin {
-		count, err := s.repo.CountAdmins(ctx)
-		if err != nil {
-			return err
-		}
-
-		if count <= 1 {
-			return ErrLastAdmin
-		}
-	}
-
-	if err := target.AssignRole(parsedRole); err != nil {
-		return err
-	}
-
 	return s.repo.ChangeRole(ctx, actorID, targetID, parsedRole)
 }
 
@@ -196,22 +160,6 @@ func (s *Service) Delete(ctx context.Context, actorID, targetID int) error {
 	actor, err := s.repo.GetByID(ctx, actorID)
 	if err != nil || actor == nil || !actor.IsAdmin() {
 		return ErrForbidden
-	}
-
-	target, err := s.repo.GetByID(ctx, targetID)
-	if err != nil {
-		return err
-	}
-
-	if target.IsAdmin() {
-		count, err := s.repo.CountAdmins(ctx)
-		if err != nil {
-			return err
-		}
-
-		if count <= 1 {
-			return ErrLastAdmin
-		}
 	}
 
 	return s.repo.Delete(ctx, targetID)
@@ -263,15 +211,28 @@ func ValidatePassword(password string) error {
 }
 
 func NormalizeEmail(email string) string {
-	assigned := rangetable.Assigned("15.0.0")
+	trimmed := strings.TrimSpace(email)
+	if isASCII(trimmed) {
+		return strings.ToLower(trimmed)
+	}
 
 	return strings.Map(func(character rune) rune {
-		if !unicode.Is(assigned, character) {
+		if !unicode.Is(unicode15Assigned, character) {
 			return character
 		}
 
 		return unicode.ToLower(character)
-	}, strings.TrimSpace(email))
+	}, trimmed)
+}
+
+func isASCII(value string) bool {
+	for i := range len(value) {
+		if value[i] >= 0x80 {
+			return false
+		}
+	}
+
+	return true
 }
 
 func NormalizePagination(page, limit int) (int, int) {

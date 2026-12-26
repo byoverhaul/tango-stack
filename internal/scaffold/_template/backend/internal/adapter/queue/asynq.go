@@ -2,6 +2,7 @@ package queueinfra
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,11 +27,16 @@ type RedisInspector struct {
 }
 
 func NewRedisOptions(cfg config.RedisConfig) asynq.RedisClientOpt {
-	return asynq.RedisClientOpt{
+	opts := asynq.RedisClientOpt{
 		Addr:     cfg.Address,
 		Password: cfg.Password,
 		DB:       cfg.DB,
 	}
+	if cfg.TLS {
+		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+
+	return opts
 }
 
 func NewDispatcher(redisOptions asynq.RedisClientOpt) *Dispatcher {

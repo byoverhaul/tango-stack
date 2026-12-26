@@ -159,7 +159,7 @@ func TestUserSecurityTransactions(t *testing.T) {
 	}
 
 	pendingEmail := fmt.Sprintf("updated-%s@example.com", suffix)
-	if err := repo.UpdateProfile(ctx, member.ID, member.Username, pendingEmail); err != nil {
+	if _, err := repo.UpdateProfile(ctx, member.ID, member.Username, pendingEmail); err != nil {
 		t.Fatal(err)
 	}
 
@@ -280,7 +280,7 @@ func TestUserSecurityPendingEmailUsesIndex(t *testing.T) {
 		t.Fatalf("register with existing pending email error = %v, want ErrDuplicateEmail", err)
 	}
 
-	if err := repo.UpdateProfile(ctx, second.ID, second.Username, pendingEmail); !errors.Is(err, user.ErrDuplicateEmail) {
+	if _, err := repo.UpdateProfile(ctx, second.ID, second.Username, pendingEmail); !errors.Is(err, user.ErrDuplicateEmail) {
 		t.Fatalf("update profile to existing pending email error = %v, want ErrDuplicateEmail", err)
 	}
 }

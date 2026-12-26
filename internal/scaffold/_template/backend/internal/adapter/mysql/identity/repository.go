@@ -233,8 +233,10 @@ func (r *UserRepository) CountAdmins(ctx context.Context) (int64, error) {
 	return count, err
 }
 
-func (r *UserRepository) UpdateProfile(ctx context.Context, id int, username, email string) error {
-	return withTx(ctx, r.db, nil, func(tx *sql.Tx) error {
+func (r *UserRepository) UpdateProfile(ctx context.Context, id int, username, email string) (*user.User, error) {
+	var updated *user.User
+
+	err := withTx(ctx, r.db, nil, func(tx *sql.Tx) error {
 		record, err := scanUser(tx.QueryRowContext(ctx, `SELECT `+userSelectColumns+` FROM users WHERE id = ? FOR UPDATE`, id))
 		if err != nil {
 			return mapUserNotFound(err)
@@ -255,14 +257,25 @@ func (r *UserRepository) UpdateProfile(ctx context.Context, id int, username, em
 			pendingEmail = email
 		}
 
-		_, err = tx.ExecContext(
+		if _, err := tx.ExecContext(
 			ctx,
 			`UPDATE users SET username = ?, pending_email = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
 			username, pendingEmail, id,
-		)
+		); err != nil {
+			return mapWriteError(err)
+		}
 
-		return mapWriteError(err)
+		record.Username = username
+		record.PendingEmail = pendingEmail
+		updated = toUser(record)
+
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	return updated, nil
 }
 
 func hasConflictingEmail(ctx context.Context, tx *sql.Tx, email string, excludeID int) (bool, error) {

@@ -116,13 +116,17 @@ x-backend-prod: &backend-prod
     <<: *backend-environment
 <%- end%>
     APP_ENVIRONMENT: production
-    APP_TRUSTED_PROXY_RANGES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+    APP_TRUSTED_PROXY_RANGES: ${APP_TRUSTED_PROXY_RANGES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
 <%- if .Features.Backend.Auth%>
     AUTH_FRONTEND_URL: ${PUBLIC_URL:-}
 <%- else%>
     APP_FRONTEND_URL: ${PUBLIC_URL:-}
 <%- end%>
   restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp
+  pids_limit: 256
   security_opt:
     - no-new-privileges:true
   cap_drop:
@@ -171,6 +175,10 @@ services:
       context: ./frontend
       target: production
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    pids_limit: 256
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -206,10 +214,16 @@ services:
     profiles: [prod]
     image: nginx:1.30-alpine
     ports:
-      - "${GATEWAY_PORT:-8088}:80"
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-8088}:80"
     volumes:
       - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    pids_limit: 256
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -238,7 +252,7 @@ services:
       - ./backend/internal/adapter/mysql/migrations:/migrations:ro
     command:
       - -path=/migrations
-      - -database=mysql://root:${DATABASE_PASSWORD:?DATABASE_PASSWORD must be set in .env}@tcp(db:3306)/db_name
+      - -database=mysql://app:${DATABASE_PASSWORD:?DATABASE_PASSWORD must be set in .env}@tcp(db:3306)/db_name
       - up
     depends_on:
       db:
@@ -253,13 +267,14 @@ services:
     ports:
       - "127.0.0.1:${DB_HOST_PORT:-3306}:3306"
     environment:
-      MYSQL_ROOT_PASSWORD: ${DATABASE_PASSWORD:?DATABASE_PASSWORD must be set in .env}
-      MYSQL_ROOT_HOST: "%"
+      MYSQL_ROOT_PASSWORD: ${DATABASE_ROOT_PASSWORD:-${DATABASE_PASSWORD:?DATABASE_PASSWORD must be set in .env}}
       MYSQL_DATABASE: db_name
+      MYSQL_USER: app
+      MYSQL_PASSWORD: ${DATABASE_PASSWORD:?DATABASE_PASSWORD must be set in .env}
     volumes:
       - db_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$$MYSQL_ROOT_PASSWORD"]
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_ROOT_PASSWORD mysqladmin ping -h 127.0.0.1 -u root"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -285,7 +300,7 @@ services:
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     healthcheck:
-      test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then redis-cli -a \"$$REDIS_PASSWORD\" ping; else redis-cli ping; fi"]
+      test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping; else redis-cli ping; fi"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -308,6 +323,7 @@ AUTH_BOOTSTRAP_ADMIN_EMAIL=
 
 # Public origin of the prod profile. Use https everywhere except localhost.
 PUBLIC_URL=http://localhost:8088
+GATEWAY_BIND=127.0.0.1
 GATEWAY_PORT=8088
 <%- if .Features.HasQueue%>
 
