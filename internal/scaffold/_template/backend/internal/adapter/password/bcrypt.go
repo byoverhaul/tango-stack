@@ -1,16 +1,24 @@
 package password
 
 import (
+	"context"
 	"runtime"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
+const DefaultCost = 12
+
 type Bcrypt struct {
-	sem chan struct{}
+	sem  chan struct{}
+	cost int
 }
 
 func NewBcrypt(maxConcurrent int) *Bcrypt {
+	return NewBcryptWithCost(maxConcurrent, DefaultCost)
+}
+
+func NewBcryptWithCost(maxConcurrent, cost int) *Bcrypt {
 	if maxConcurrent <= 0 {
 		maxConcurrent = runtime.GOMAXPROCS(0)
 	}
@@ -19,14 +27,29 @@ func NewBcrypt(maxConcurrent int) *Bcrypt {
 		maxConcurrent = 1
 	}
 
-	return &Bcrypt{sem: make(chan struct{}, maxConcurrent)}
+	if cost < bcrypt.MinCost || cost > bcrypt.MaxCost {
+		cost = DefaultCost
+	}
+
+	return &Bcrypt{
+		sem:  make(chan struct{}, maxConcurrent),
+		cost: cost,
+	}
 }
 
-func (b Bcrypt) Hash(password string) (string, error) {
-	release := b.acquire()
+func (b Bcrypt) Hash(ctx context.Context, password string) (string, error) {
+	release, err := b.acquire(ctx)
+	if err != nil {
+		return "", err
+	}
 	defer release()
 
-	hashed, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	cost := b.cost
+	if cost < bcrypt.MinCost || cost > bcrypt.MaxCost {
+		cost = DefaultCost
+	}
+
+	hashed, err := bcrypt.GenerateFromPassword([]byte(password), cost)
 	if err != nil {
 		return "", err
 	}
@@ -34,19 +57,29 @@ func (b Bcrypt) Hash(password string) (string, error) {
 	return string(hashed), nil
 }
 
-func (b Bcrypt) Compare(hashedPassword, plainPassword string) error {
-	release := b.acquire()
+func (b Bcrypt) Compare(ctx context.Context, hashedPassword, plainPassword string) error {
+	release, err := b.acquire(ctx)
+	if err != nil {
+		return err
+	}
 	defer release()
 
 	return bcrypt.CompareHashAndPassword([]byte(hashedPassword), []byte(plainPassword))
 }
 
-func (b Bcrypt) acquire() func() {
+func (b Bcrypt) acquire(ctx context.Context) (func(), error) {
 	if b.sem == nil {
-		return func() {}
+		return func() {}, nil
 	}
 
-	b.sem <- struct{}{}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
-	return func() { <-b.sem }
+	select {
+	case b.sem <- struct{}{}:
+		return func() { <-b.sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }

@@ -110,8 +110,8 @@ func (*verificationRepoFake) CanIssueEmailVerification(context.Context, int, tim
 
 type passwordFake struct{}
 
-func (passwordFake) Hash(string) (string, error)  { return "hashed", nil }
-func (passwordFake) Compare(string, string) error { return nil }
+func (passwordFake) Hash(context.Context, string) (string, error)  { return "hashed", nil }
+func (passwordFake) Compare(context.Context, string, string) error { return nil }
 
 type tokenServiceFake struct {
 	claims Claims
@@ -271,8 +271,8 @@ type passwordSpy struct {
 	compares int
 }
 
-func (*passwordSpy) Hash(string) (string, error) { return "hashed", nil }
-func (s *passwordSpy) Compare(string, string) error {
+func (*passwordSpy) Hash(context.Context, string) (string, error) { return "hashed", nil }
+func (s *passwordSpy) Compare(context.Context, string, string) error {
 	s.compares++
 	return errors.New("mismatch")
 }

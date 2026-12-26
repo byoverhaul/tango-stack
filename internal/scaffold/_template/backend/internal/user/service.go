@@ -2,6 +2,7 @@ package user
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/mail"
 	"regexp"
@@ -44,8 +45,8 @@ type Repository interface {
 }
 
 type PasswordService interface {
-	Hash(string) (string, error)
-	Compare(string, string) error
+	Hash(context.Context, string) (string, error)
+	Compare(context.Context, string, string) error
 }
 
 type Service struct {
@@ -62,7 +63,7 @@ func (s *Service) Create(ctx context.Context, account *User) error {
 		return err
 	}
 
-	hashedPassword, err := s.password.Hash(account.Password)
+	hashedPassword, err := s.password.Hash(ctx, account.Password)
 	if err != nil {
 		return fmt.Errorf("hash password: %w", err)
 	}
@@ -126,11 +127,15 @@ func (s *Service) ChangePassword(ctx context.Context, id int, currentPassword, n
 		return err
 	}
 
-	if s.password.Compare(account.Password, currentPassword) != nil {
+	if compareErr := s.password.Compare(ctx, account.Password, currentPassword); compareErr != nil {
+		if errors.Is(compareErr, context.Canceled) || errors.Is(compareErr, context.DeadlineExceeded) {
+			return compareErr
+		}
+
 		return ErrInvalidPassword
 	}
 
-	hashed, err := s.password.Hash(newPassword)
+	hashed, err := s.password.Hash(ctx, newPassword)
 	if err != nil {
 		return fmt.Errorf("hash password: %w", err)
 	}
@@ -218,7 +223,11 @@ func (s *Service) DeleteSelf(ctx context.Context, id int, currentPassword string
 		return err
 	}
 
-	if s.password.Compare(account.Password, currentPassword) != nil {
+	if compareErr := s.password.Compare(ctx, account.Password, currentPassword); compareErr != nil {
+		if errors.Is(compareErr, context.Canceled) || errors.Is(compareErr, context.DeadlineExceeded) {
+			return compareErr
+		}
+
 		return ErrInvalidPassword
 	}
 

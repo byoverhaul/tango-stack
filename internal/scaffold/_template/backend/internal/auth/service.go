@@ -42,8 +42,8 @@ type TokenService interface {
 }
 
 type PasswordHasher interface {
-	Hash(string) (string, error)
-	Compare(string, string) error
+	Hash(context.Context, string) (string, error)
+	Compare(context.Context, string, string) error
 }
 
 type VerificationNotifier interface {
@@ -76,6 +76,7 @@ type Service struct {
 	welcome         WelcomeNotifier
 	verificationTTL time.Duration
 	bootstrapEmail  string
+	dummyHash       string
 	clock           clock.Clock
 }
 
@@ -90,10 +91,19 @@ func NewService(
 	verificationTTL time.Duration,
 	bootstrapEmail string,
 ) *Service {
+	dummyHash := fallbackDummyPasswordHash
+
+	if password != nil {
+		if generated, err := password.Hash(context.Background(), "dummy-timing-equalizer"); err == nil && generated != "" {
+			dummyHash = generated
+		}
+	}
+
 	return &Service{
 		users: users, refresh: refresh, verification: verification, tokens: tokens, password: password,
 		notifier: notifier, welcome: welcome, verificationTTL: verificationTTL, bootstrapEmail: user.NormalizeEmail(bootstrapEmail),
-		clock: clock.Real{},
+		dummyHash: dummyHash,
+		clock:     clock.Real{},
 	}
 }
 
@@ -108,7 +118,7 @@ func (s *Service) Register(ctx context.Context, account *user.User) error {
 		return err
 	}
 
-	hashedPassword, err := s.password.Hash(account.Password)
+	hashedPassword, err := s.password.Hash(ctx, account.Password)
 	if err != nil {
 		return fmt.Errorf("hash password: %w", err)
 	}
@@ -201,12 +211,15 @@ func (s *Service) VerifyEmail(ctx context.Context, token string) error {
 	return nil
 }
 
-const dummyPasswordHash = "$2a$10$HT/u9JiywviXnwqC.hYgu.deWvDR0nBUC/HkEA.09dogRsMOiDmp6"
+const fallbackDummyPasswordHash = "$2a$12$HT/u9JiywviXnwqC.hYgu.deWvDR0nBUC/HkEA.09dogRsMOiDmp6"
 
 func (s *Service) Login(ctx context.Context, email, password string) (*Tokens, error) {
 	account, err := s.users.GetUserByEmail(ctx, user.NormalizeEmail(email))
 	if errors.Is(err, user.ErrNotFound) {
-		_ = s.password.Compare(dummyPasswordHash, password)
+		if compareErr := s.password.Compare(ctx, s.dummyHash, password); errors.Is(compareErr, context.Canceled) || errors.Is(compareErr, context.DeadlineExceeded) {
+			return nil, compareErr
+		}
+
 		return nil, ErrInvalidCredentials
 	}
 
@@ -215,11 +228,18 @@ func (s *Service) Login(ctx context.Context, email, password string) (*Tokens, e
 	}
 
 	if account == nil {
-		_ = s.password.Compare(dummyPasswordHash, password)
+		if compareErr := s.password.Compare(ctx, s.dummyHash, password); errors.Is(compareErr, context.Canceled) || errors.Is(compareErr, context.DeadlineExceeded) {
+			return nil, compareErr
+		}
+
 		return nil, ErrInvalidCredentials
 	}
 
-	if s.password.Compare(account.Password, password) != nil {
+	if compareErr := s.password.Compare(ctx, account.Password, password); compareErr != nil {
+		if errors.Is(compareErr, context.Canceled) || errors.Is(compareErr, context.DeadlineExceeded) {
+			return nil, compareErr
+		}
+
 		return nil, ErrInvalidCredentials
 	}
 

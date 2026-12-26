@@ -126,3 +126,27 @@ func TestWelcomeRendersTextAndHTML(t *testing.T) {
 		t.Fatalf("welcome content did not include username: %+v", content)
 	}
 }
+
+func TestEmailHTMLTemplatesEscapeUntrustedInput(t *testing.T) {
+	welcomeContent, err := (Welcome{Username: "<script>alert(1)</script>", Email: "a@example.com"}).Content()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(welcomeContent.HTML, "<script>") {
+		t.Fatalf("welcome HTML did not escape script tag: %s", welcomeContent.HTML)
+	}
+
+	verifyContent, err := (EmailVerification{
+		Username: `<b>evil</b>`,
+		Email:    "a@example.com",
+		URL:      `javascript:alert(1)`,
+	}).Content()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(verifyContent.HTML, "<b>evil</b>") || strings.Contains(verifyContent.HTML, `href="javascript:`) {
+		t.Fatalf("verification HTML did not sanitize untrusted input: %s", verifyContent.HTML)
+	}
+}

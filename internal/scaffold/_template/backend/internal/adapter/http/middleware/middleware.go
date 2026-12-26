@@ -1,12 +1,15 @@
 package middleware
 
 import (
+	"container/list"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/netip"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,7 +17,11 @@ import (
 	"github.com/google/uuid"
 )
 
-const defaultMaxRateLimitEntries = 10000
+const (
+	defaultMaxRateLimitEntries = 10000
+	maxRequestIDLength         = 64
+	maxSweepPerCall            = 64
+)
 
 func Chain(handler http.Handler, middlewares ...func(http.Handler) http.Handler) http.Handler {
 	for i := len(middlewares) - 1; i >= 0; i-- {
@@ -28,7 +35,9 @@ func SecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		header := w.Header()
 		header.Set("X-Content-Type-Options", "nosniff")
-		header.Set("X-Frame-Options", "SAMEORIGIN")
+		header.Set("X-Frame-Options", "DENY")
+		header.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		header.Set("Cache-Control", "no-store")
 		header.Set("Referrer-Policy", "no-referrer")
 		header.Set("Cross-Origin-Opener-Policy", "same-origin")
 		header.Set("Cross-Origin-Resource-Policy", "same-origin")
@@ -36,6 +45,19 @@ func SecurityHeaders(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+func CrossOriginProtection(allowedOrigin string) func(http.Handler) http.Handler {
+	protection := http.NewCrossOriginProtection()
+	if allowedOrigin != "" {
+		_ = protection.AddTrustedOrigin(allowedOrigin)
+	}
+
+	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONError(w, http.StatusForbidden, "cross-origin request rejected")
+	}))
+
+	return protection.Handler
 }
 
 func Recover(logger *slog.Logger) func(http.Handler) http.Handler {
@@ -48,6 +70,7 @@ func Recover(logger *slog.Logger) func(http.Handler) http.Handler {
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					logger.ErrorContext(r.Context(), "http handler panic",
+						"request_id", w.Header().Get("X-Request-ID"),
 						"method", r.Method, "path", r.URL.Path, "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()),
 					)
 					writeJSONError(w, http.StatusInternalServerError, "internal server error")
@@ -81,7 +104,7 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requestID := r.Header.Get("X-Request-ID")
-			if requestID == "" {
+			if !isValidRequestID(requestID) {
 				requestID = uuid.NewString()
 			}
 
@@ -100,6 +123,24 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
+func isValidRequestID(value string) bool {
+	if value == "" || len(value) > maxRequestIDLength {
+		return false
+	}
+
+	for i := range len(value) {
+		c := value[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+
+		if !isAlpha && !isDigit && c != '-' && c != '_' && c != '.' {
+			return false
+		}
+	}
+
+	return true
+}
+
 func RejectEncodedBodies(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		encoding := strings.TrimSpace(r.Header.Get("Content-Encoding"))
@@ -112,7 +153,8 @@ func RejectEncodedBodies(next http.Handler) http.Handler {
 	})
 }
 
-type rateWindow struct {
+type rateEntry struct {
+	key     string
 	count   int
 	resetAt time.Time
 }
@@ -124,9 +166,9 @@ type RateLimiter struct {
 	maxEntries     int
 	now            func() time.Time
 
-	mu        sync.Mutex
-	entries   map[string]rateWindow
-	lastSweep time.Time
+	mu      sync.Mutex
+	entries map[string]*list.Element
+	order   *list.List
 }
 
 func NewRateLimiter(limit int, window time.Duration, trustedProxies []netip.Prefix) *RateLimiter {
@@ -136,82 +178,138 @@ func NewRateLimiter(limit int, window time.Duration, trustedProxies []netip.Pref
 		trustedProxies: trustedProxies,
 		maxEntries:     defaultMaxRateLimitEntries,
 		now:            time.Now,
-		entries:        make(map[string]rateWindow),
+		entries:        make(map[string]*list.Element),
+		order:          list.New(),
 	}
 }
 
 func (l *RateLimiter) Middleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !l.allow(clientIP(r, l.trustedProxies)) {
-			writeJSONError(w, http.StatusTooManyRequests, "too many requests")
-			return
-		}
-
-		next.ServeHTTP(w, r)
-	})
+	return l.MiddlewareByKey(func(r *http.Request) string {
+		return clientIP(r, l.trustedProxies)
+	})(next)
 }
 
-func (l *RateLimiter) allow(key string) bool {
+func (l *RateLimiter) MiddlewareByKey(keyFn func(*http.Request) string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			key := keyFn(r)
+			if key == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			if allowed, retryAfter := l.Allow(key); !allowed {
+				WriteRateLimitError(w, retryAfter)
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func WriteRateLimitError(w http.ResponseWriter, retryAfter time.Duration) {
+	seconds := max(int(math.Ceil(retryAfter.Seconds())), 1)
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	writeJSONError(w, http.StatusTooManyRequests, "too many requests")
+}
+
+func (l *RateLimiter) Allow(key string) (bool, time.Duration) {
 	now := l.now()
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if now.Sub(l.lastSweep) >= l.window {
-		l.sweepExpiredLocked(now)
-		l.lastSweep = now
-	}
+	l.sweepFrontLocked(now, maxSweepPerCall)
 
-	entry, exists := l.entries[key]
-	if !exists || !now.Before(entry.resetAt) {
-		if !exists && len(l.entries) >= l.maxEntries {
-			l.sweepExpiredLocked(now)
-
-			if len(l.entries) >= l.maxEntries {
-				l.evictOldestLocked()
+	if element, exists := l.entries[key]; exists {
+		entry := element.Value.(*rateEntry)
+		if now.Before(entry.resetAt) {
+			if entry.count >= l.limit {
+				return false, entry.resetAt.Sub(now)
 			}
+
+			entry.count++
+
+			return true, 0
 		}
 
-		l.entries[key] = rateWindow{count: 1, resetAt: now.Add(l.window)}
+		entry.count = 1
+		entry.resetAt = now.Add(l.window)
+		l.order.MoveToBack(element)
 
-		return true
+		return true, 0
+	}
+
+	l.evictForInsertLocked(now)
+
+	entry := &rateEntry{key: key, count: 1, resetAt: now.Add(l.window)}
+	l.entries[key] = l.order.PushBack(entry)
+
+	return true, 0
+}
+
+func (l *RateLimiter) IsAllowed(key string) (bool, time.Duration) {
+	now := l.now()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	element, exists := l.entries[key]
+	if !exists {
+		return true, 0
+	}
+
+	entry := element.Value.(*rateEntry)
+	if !now.Before(entry.resetAt) {
+		l.order.Remove(element)
+		delete(l.entries, key)
+
+		return true, 0
 	}
 
 	if entry.count >= l.limit {
-		return false
+		return false, entry.resetAt.Sub(now)
 	}
 
-	entry.count++
-	l.entries[key] = entry
-
-	return true
+	return true, 0
 }
 
-func (l *RateLimiter) sweepExpiredLocked(now time.Time) {
-	for key, entry := range l.entries {
-		if !now.Before(entry.resetAt) {
-			delete(l.entries, key)
+func (l *RateLimiter) Record(key string) {
+	_, _ = l.Allow(key)
+}
+
+func (l *RateLimiter) sweepFrontLocked(now time.Time, maxSteps int) {
+	for range maxSteps {
+		front := l.order.Front()
+		if front == nil {
+			return
 		}
+
+		entry := front.Value.(*rateEntry)
+		if now.Before(entry.resetAt) {
+			return
+		}
+
+		l.order.Remove(front)
+		delete(l.entries, entry.key)
 	}
 }
 
-func (l *RateLimiter) evictOldestLocked() {
-	var (
-		oldestKey string
-		oldestAt  time.Time
-		found     bool
-	)
-
-	for key, entry := range l.entries {
-		if !found || entry.resetAt.Before(oldestAt) {
-			oldestKey = key
-			oldestAt = entry.resetAt
-			found = true
+func (l *RateLimiter) evictForInsertLocked(now time.Time) {
+	for len(l.entries) >= l.maxEntries {
+		front := l.order.Front()
+		if front == nil {
+			return
 		}
-	}
 
-	if found {
-		delete(l.entries, oldestKey)
+		entry := front.Value.(*rateEntry)
+		l.order.Remove(front)
+		delete(l.entries, entry.key)
+
+		if now.Before(entry.resetAt) {
+			return
+		}
 	}
 }
 

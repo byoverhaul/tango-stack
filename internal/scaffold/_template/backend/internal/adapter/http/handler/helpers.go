@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -64,6 +65,8 @@ func MapDomainError(err error) (int, string) {
 		return http.StatusNotFound, "user not found"
 	case errors.Is(err, user.ErrDuplicateEmail), errors.Is(err, user.ErrDuplicateUsername), errors.Is(err, user.ErrLastAdmin):
 		return http.StatusConflict, err.Error()
+	case errors.Is(err, context.DeadlineExceeded):
+		return http.StatusServiceUnavailable, "service unavailable"
 	default:
 		return http.StatusInternalServerError, "internal server error"
 	}

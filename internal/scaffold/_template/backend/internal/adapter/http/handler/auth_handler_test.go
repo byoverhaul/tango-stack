@@ -119,3 +119,56 @@ func TestProfileValuesSupportsPartialUpdates(t *testing.T) {
 		t.Fatalf("profile values = %q, %q", gotUsername, gotEmail)
 	}
 }
+
+type invalidLoginAuthFake struct {
+	authServiceFake
+	calls int
+}
+
+func (f *invalidLoginAuthFake) Login(context.Context, string, string) (*appauth.Tokens, error) {
+	f.calls++
+	return nil, appauth.ErrInvalidCredentials
+}
+
+func TestLoginThrottlesRepeatedFailedAttemptsPerEmail(t *testing.T) {
+	authService := &invalidLoginAuthFake{}
+	authHandler := NewAuthHandler(
+		authService,
+		CookieConfig{},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+
+	for i := range loginFailureLimit {
+		request := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(
+			`{"email":"Victim@Example.com","password":"wrong-password"}`,
+		))
+		request.Header.Set("Content-Type", "application/json")
+
+		recorder := httptest.NewRecorder()
+		authHandler.Login(recorder, request)
+
+		if recorder.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status = %d, want %d", i+1, recorder.Code, http.StatusUnauthorized)
+		}
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(
+		`{"email":"victim@example.com","password":"wrong-password"}`,
+	))
+	request.Header.Set("Content-Type", "application/json")
+
+	recorder := httptest.NewRecorder()
+	authHandler.Login(recorder, request)
+
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("throttled status = %d, want %d", recorder.Code, http.StatusTooManyRequests)
+	}
+
+	if recorder.Header().Get("Retry-After") == "" {
+		t.Fatal("expected Retry-After header on throttled login")
+	}
+
+	if authService.calls != loginFailureLimit {
+		t.Fatalf("auth calls = %d, want %d (must short-circuit before bcrypt)", authService.calls, loginFailureLimit)
+	}
+}

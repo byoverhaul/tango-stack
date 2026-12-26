@@ -3,7 +3,8 @@ package mail
 import (
 	"bytes"
 	_ "embed"
-	"text/template"
+	htmltemplate "html/template"
+	texttemplate "text/template"
 )
 
 //go:embed templates/welcome.txt.tmpl
@@ -11,6 +12,11 @@ var welcomeTextTemplate string
 
 //go:embed templates/welcome.html.tmpl
 var welcomeHTMLTemplate string
+
+var (
+	welcomeTextTmpl = texttemplate.Must(texttemplate.New("welcome.txt").Parse(welcomeTextTemplate))
+	welcomeHTMLTmpl = htmltemplate.Must(htmltemplate.New("welcome.html").Parse(welcomeHTMLTemplate))
+)
 
 type Welcome struct {
 	Username string
@@ -29,31 +35,17 @@ func (m Welcome) Content() (Content, error) {
 		Username string
 	}{Username: m.Username}
 
-	text, err := renderTemplate("welcome.txt", welcomeTextTemplate, data)
-	if err != nil {
+	var textBuf bytes.Buffer
+	if err := welcomeTextTmpl.Execute(&textBuf, data); err != nil {
 		return Content{}, err
 	}
 
-	html, err := renderTemplate("welcome.html", welcomeHTMLTemplate, data)
-	if err != nil {
+	var htmlBuf bytes.Buffer
+	if err := welcomeHTMLTmpl.Execute(&htmlBuf, data); err != nil {
 		return Content{}, err
 	}
 
-	return Content{Text: text, HTML: html}, nil
+	return Content{Text: textBuf.String(), HTML: htmlBuf.String()}, nil
 }
 
 func (Welcome) Attachments() []Attachment { return nil }
-
-func renderTemplate(name, source string, data any) (string, error) {
-	tmpl, err := template.New(name).Parse(source)
-	if err != nil {
-		return "", err
-	}
-
-	var output bytes.Buffer
-	if err := tmpl.Execute(&output, data); err != nil {
-		return "", err
-	}
-
-	return output.String(), nil
-}

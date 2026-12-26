@@ -1,10 +1,14 @@
 package password
 
 import (
+	"context"
+	"errors"
 	"runtime"
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestBcryptRoundTrip(t *testing.T) {
@@ -13,24 +17,40 @@ func TestBcryptRoundTrip(t *testing.T) {
 		t.Fatalf("semaphore capacity = %d, want %d", got, want)
 	}
 
-	hash, err := hasher.Hash("secret")
+	if hasher.cost != DefaultCost {
+		t.Fatalf("default cost = %d, want %d", hasher.cost, DefaultCost)
+	}
+
+	ctx := context.Background()
+
+	hash, err := hasher.Hash(ctx, "secret")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := hasher.Compare(hash, "secret"); err != nil {
+	cost, err := bcrypt.Cost([]byte(hash))
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := hasher.Compare(hash, "wrong"); err == nil {
+	if cost != DefaultCost {
+		t.Fatalf("hash cost = %d, want %d", cost, DefaultCost)
+	}
+
+	if err := hasher.Compare(ctx, hash, "secret"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := hasher.Compare(ctx, hash, "wrong"); err == nil {
 		t.Fatal("expected comparison failure")
 	}
 }
 
 func TestBcryptSemaphoreBoundsConcurrency(t *testing.T) {
-	hasher := NewBcrypt(1)
+	hasher := NewBcryptWithCost(1, bcrypt.MinCost)
+	ctx := context.Background()
 
-	hash, err := hasher.Hash("secret")
+	hash, err := hasher.Hash(ctx, "secret")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +60,7 @@ func TestBcryptSemaphoreBoundsConcurrency(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		done <- hasher.Compare(hash, "secret")
+		done <- hasher.Compare(ctx, hash, "secret")
 	}()
 
 	select {
@@ -60,10 +80,29 @@ func TestBcryptSemaphoreBoundsConcurrency(t *testing.T) {
 	}
 }
 
-func TestBcryptConcurrentCallsReleaseSlots(t *testing.T) {
-	hasher := NewBcrypt(2)
+func TestBcryptAbortsWhenContextCanceledWhileWaiting(t *testing.T) {
+	hasher := NewBcryptWithCost(1, bcrypt.MinCost)
+	hasher.sem <- struct{}{}
 
-	hash, err := hasher.Hash("secret")
+	defer func() { <-hasher.sem }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	if _, err := hasher.Hash(ctx, "secret"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Hash error = %v, want DeadlineExceeded", err)
+	}
+
+	if err := hasher.Compare(ctx, "unused", "secret"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Compare error = %v, want DeadlineExceeded", err)
+	}
+}
+
+func TestBcryptConcurrentCallsReleaseSlots(t *testing.T) {
+	hasher := NewBcryptWithCost(2, bcrypt.MinCost)
+	ctx := context.Background()
+
+	hash, err := hasher.Hash(ctx, "secret")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +114,7 @@ func TestBcryptConcurrentCallsReleaseSlots(t *testing.T) {
 		go func() {
 			defer wg.Done()
 
-			if compareErr := hasher.Compare(hash, "secret"); compareErr != nil {
+			if compareErr := hasher.Compare(ctx, hash, "secret"); compareErr != nil {
 				t.Errorf("compare failed: %v", compareErr)
 			}
 		}()

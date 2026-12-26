@@ -2501,6 +2501,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+<%- if .Features.Backend.Auth%>
+	"strconv"
+<%- end%>
 	"time"
 
 <%if .Features.Backend.Auth%>
@@ -2544,8 +2547,9 @@ func New(deps Dependencies) http.Handler {
 		mux,
 		middleware.SecurityHeaders,
 		middleware.CORS(deps.FrontendURL),
-		middleware.Recover(logger),
 		middleware.RequestLogger(logger),
+		middleware.Recover(logger),
+		middleware.CrossOriginProtection(deps.FrontendURL),
 		middleware.RejectEncodedBodies,
 	)
 }
@@ -2572,25 +2576,33 @@ func registerHealthRoutes(mux *http.ServeMux, readiness ReadinessCheck) {
 <%- if .Features.Backend.Auth%>
 
 func registerAPIRoutes(mux *http.ServeMux, deps Dependencies, logger *slog.Logger) {
+	registerLimiter := middleware.NewRateLimiter(5, time.Minute, deps.TrustedProxies).Middleware
 	authLimiter := middleware.NewRateLimiter(20, time.Minute, deps.TrustedProxies).Middleware
+	sensitiveUserLimiter := middleware.NewRateLimiter(10, time.Minute, deps.TrustedProxies).MiddlewareByKey(func(r *http.Request) string {
+		if account, ok := middleware.UserFromContext(r.Context()); ok {
+			return "user:" + strconv.Itoa(account.ID)
+		}
+
+		return ""
+	})
 	sessionRequired := func(next http.Handler) http.Handler {
-		return middleware.Chain(next, middleware.JWTAuth(deps.Tokens, deps.Users, logger), middleware.CSRFProtect)
+		return middleware.Chain(next, middleware.CSRFProtect, middleware.JWTAuth(deps.Tokens, deps.Users, logger))
 	}
 
 	authHandler := handler.NewAuthHandler(deps.Auth, deps.Cookies, logger)
-	mux.Handle("POST /api/auth/register", authLimiter(http.HandlerFunc(authHandler.Register)))
+	mux.Handle("POST /api/auth/register", registerLimiter(http.HandlerFunc(authHandler.Register)))
 	mux.Handle("POST /api/auth/login", authLimiter(http.HandlerFunc(authHandler.Login)))
 	mux.Handle("POST /api/auth/refresh", authLimiter(middleware.CSRFProtect(http.HandlerFunc(authHandler.Refresh))))
 	mux.Handle("POST /api/auth/logout", middleware.CSRFProtect(http.HandlerFunc(authHandler.Logout)))
 	mux.Handle("POST /api/auth/verify-email", authLimiter(http.HandlerFunc(authHandler.VerifyEmail)))
-	mux.Handle("POST /api/auth/resend-verification", authLimiter(http.HandlerFunc(authHandler.ResendVerification)))
+	mux.Handle("POST /api/auth/resend-verification", registerLimiter(http.HandlerFunc(authHandler.ResendVerification)))
 
 	mux.Handle("GET /api/auth/me", sessionRequired(http.HandlerFunc(authHandler.Me)))
 
 	userHandler := handler.NewUserHandler(deps.Users, deps.Auth, deps.Cookies, logger)
 	mux.Handle("PATCH /api/users/me", sessionRequired(http.HandlerFunc(userHandler.UpdateSelf)))
-	mux.Handle("PUT /api/users/me/password", sessionRequired(http.HandlerFunc(userHandler.ChangePassword)))
-	mux.Handle("DELETE /api/users/me", sessionRequired(http.HandlerFunc(userHandler.DeleteSelf)))
+	mux.Handle("PUT /api/users/me/password", sessionRequired(sensitiveUserLimiter(http.HandlerFunc(userHandler.ChangePassword))))
+	mux.Handle("DELETE /api/users/me", sessionRequired(sensitiveUserLimiter(http.HandlerFunc(userHandler.DeleteSelf))))
 
 	adminOnly := func(h http.HandlerFunc) http.Handler {
 		return middleware.Chain(h, sessionRequired, middleware.AdminOnly)
@@ -2645,7 +2657,8 @@ import (
 <%- if .Features.Backend.Auth%>
 
 type usersFake struct {
-	verified time.Time
+	verified     time.Time
+	getByIDCalls int
 }
 
 func (*usersFake) Create(context.Context, *user.User) error { return nil }
@@ -2662,6 +2675,8 @@ func (u *usersFake) List(_ context.Context, opts user.ListOptions) (user.ListRes
 	return result, nil
 }
 func (u *usersFake) GetByID(_ context.Context, id int) (*user.User, error) {
+	u.getByIDCalls++
+
 	role := user.Role(user.RoleUser)
 	if id == 1 {
 		role = user.RoleAdmin
@@ -2723,16 +2738,28 @@ func addSession(r *http.Request, accessToken string) {
 }
 
 func TestSessionRoutesRejectMissingCSRFToken(t *testing.T) {
+	users := &usersFake{verified: time.Now()}
+	h := New(Dependencies{
+		Users:  users,
+		Auth:   authFake{},
+		Tokens: tokensFake{},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+
 	request := httptest.NewRequest(http.MethodPatch, "/api/users/me", bytes.NewBufferString(` + "`" + `{"username":"new_name"}` + "`" + `))
 	request.Header.Set("Content-Type", "application/json")
 	addSession(request, "user")
 	request.Header.Del(middleware.CSRFHeaderName)
 
 	recorder := httptest.NewRecorder()
-	newTestHandler(nil).ServeHTTP(recorder, request)
+	h.ServeHTTP(recorder, request)
 
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusForbidden)
+	}
+
+	if users.getByIDCalls != 0 {
+		t.Fatalf("expected CSRF rejection before DB lookup, got %d GetByID calls", users.getByIDCalls)
 	}
 }
 

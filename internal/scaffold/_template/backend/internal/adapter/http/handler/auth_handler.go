@@ -5,8 +5,10 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	dto "__TANGO_MODULE__/internal/adapter/http/dto/auth"
+	"__TANGO_MODULE__/internal/adapter/http/middleware"
 	appauth "__TANGO_MODULE__/internal/auth"
 	"__TANGO_MODULE__/internal/user"
 )
@@ -22,14 +24,25 @@ type AuthService interface {
 	Me(context.Context, int) (*user.User, error)
 }
 
+const (
+	loginFailureLimit  = 10
+	loginFailureWindow = time.Minute
+)
+
 type AuthHandler struct {
-	auth    AuthService
-	cookies CookieConfig
-	logger  *slog.Logger
+	auth                AuthService
+	cookies             CookieConfig
+	logger              *slog.Logger
+	loginFailureLimiter *middleware.RateLimiter
 }
 
 func NewAuthHandler(service AuthService, cookies CookieConfig, logger *slog.Logger) *AuthHandler {
-	return &AuthHandler{auth: service, cookies: cookies, logger: logger}
+	return &AuthHandler{
+		auth:                service,
+		cookies:             cookies,
+		logger:              logger,
+		loginFailureLimiter: middleware.NewRateLimiter(loginFailureLimit, loginFailureWindow, nil),
+	}
 }
 
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
@@ -65,10 +78,22 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	accountKey := user.NormalizeEmail(req.Email)
+	if accountKey != "" && h.loginFailureLimiter != nil {
+		if allowed, retryAfter := h.loginFailureLimiter.IsAllowed(accountKey); !allowed {
+			middleware.WriteRateLimitError(w, retryAfter)
+			return
+		}
+	}
+
 	tokens, err := h.auth.Login(r.Context(), req.Email, req.Password)
 	if err != nil {
 		switch {
 		case errors.Is(err, appauth.ErrInvalidCredentials):
+			if accountKey != "" && h.loginFailureLimiter != nil {
+				h.loginFailureLimiter.Record(accountKey)
+			}
+
 			writeError(w, http.StatusUnauthorized, "invalid credentials")
 		case errors.Is(err, appauth.ErrEmailUnverified):
 			writeError(w, http.StatusForbidden, "email is not verified")

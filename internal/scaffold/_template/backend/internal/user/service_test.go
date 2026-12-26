@@ -52,8 +52,8 @@ func (r *repositoryFake) Delete(_ context.Context, id int) error {
 
 type passwordFake struct{}
 
-func (passwordFake) Hash(string) (string, error) { return "hashed", nil }
-func (passwordFake) Compare(hashed, plain string) error {
+func (passwordFake) Hash(context.Context, string) (string, error) { return "hashed", nil }
+func (passwordFake) Compare(_ context.Context, hashed, plain string) error {
 	if hashed == "stored" && plain == "current-password" {
 		return nil
 	}
