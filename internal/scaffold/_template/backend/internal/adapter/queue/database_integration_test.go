@@ -10,6 +10,7 @@ import (
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
+	mysqladapter "__TANGO_MODULE__/internal/adapter/mysql"
 	"__TANGO_MODULE__/internal/config"
 	"__TANGO_MODULE__/internal/queue"
 )
@@ -124,5 +125,34 @@ func TestDatabaseQueueDispatchReserveAndComplete(t *testing.T) {
 
 	if _, err := dispatcher.Dispatch(ctx, integrationJob{Message: "unique"}, uniqueOptions); !errors.Is(err, queue.ErrDuplicateJob) {
 		t.Fatalf("post-completion unique dispatch error = %v, want ErrDuplicateJob", err)
+	}
+
+	db.SetMaxOpenConns(1)
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	outboxTaskID := "test-database-queue-outbox-" + time.Now().Format("20060102150405.000000000")
+	if _, err := dispatcher.Dispatch(mysqladapter.WithTx(ctx, tx), integrationJob{Message: "outbox"}, queue.DispatchOptions{
+		Queue: "default", TaskID: outboxTaskID,
+	}); err != nil {
+		_ = tx.Rollback()
+
+		t.Fatalf("transactional dispatch with MaxOpenConns(1) failed: %v", err)
+	}
+
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM queue_jobs WHERE id = ?`, outboxTaskID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+
+	if count != 0 {
+		t.Fatalf("rolled-back transactional job persisted: count = %d", count)
 	}
 }

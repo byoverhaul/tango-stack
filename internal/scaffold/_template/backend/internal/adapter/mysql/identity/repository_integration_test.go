@@ -12,6 +12,7 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
+	mysqladapter "__TANGO_MODULE__/internal/adapter/mysql"
 	"__TANGO_MODULE__/internal/auth"
 	"__TANGO_MODULE__/internal/user"
 )
@@ -84,7 +85,13 @@ func TestUserSecurityTransactions(t *testing.T) {
 
 		err := repo.RegisterUser(ctx, account, &auth.EmailVerificationToken{
 			TokenHash: "rollback-token-" + suffix, ExpiresAt: time.Now().Add(time.Hour),
-		}, func() error { return dispatchErr })
+		}, func(txCtx context.Context) error {
+			if _, ok := mysqladapter.TxFromContext(txCtx); !ok {
+				t.Error("expected RegisterUser dispatch context to carry active transaction")
+			}
+
+			return dispatchErr
+		})
 		if !errors.Is(err, dispatchErr) {
 			t.Fatalf("registration error = %v", err)
 		}
@@ -248,6 +255,21 @@ func TestUserSecurityPendingEmailUsesIndex(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("locking admin count uses role index", func(t *testing.T) {
+		accessType, key := explainFirstRow(
+			t, ctx, db,
+			"EXPLAIN FORMAT=TRADITIONAL SELECT id FROM users WHERE role = ? FOR UPDATE",
+			string(user.RoleAdmin),
+		)
+		if key != "idx_users_role" {
+			t.Fatalf("EXPLAIN key = %q (type = %q), want idx_users_role", key, accessType)
+		}
+
+		if accessType == "ALL" {
+			t.Fatalf("EXPLAIN type = %q, must not full-scan", accessType)
+		}
+	})
 
 	err := repo.RegisterUser(ctx, &user.User{
 		Username: "dup_" + suffix[:8], Email: pendingEmail, Password: "hashed", Role: user.RoleUser, TokenVersion: 1,

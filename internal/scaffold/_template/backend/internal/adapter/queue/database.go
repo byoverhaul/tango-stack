@@ -16,6 +16,7 @@ import (
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
+	mysqladapter "__TANGO_MODULE__/internal/adapter/mysql"
 	appclock "__TANGO_MODULE__/internal/clock"
 	"__TANGO_MODULE__/internal/config"
 	"__TANGO_MODULE__/internal/queue"
@@ -105,37 +106,14 @@ func (d *DatabaseDispatcher) Dispatch(ctx context.Context, job queue.Job, option
 	}
 	locks := dispatchLocks(record.ID, queueName, job.Type(), payload, options, now)
 
-	err = withTx(ctx, d.db, func(tx *sql.Tx) error {
-		for _, lock := range locks {
-			if lock.ExpiresAt != nil {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM queue_locks WHERE lock_key = ? AND expires_at <= ?`, lock.LockKey, now); err != nil {
-					return err
-				}
-			}
-		}
+	if tx, ok := mysqladapter.TxFromContext(ctx); ok {
+		err = insertDatabaseJobTx(ctx, tx, record, locks, now)
+	} else {
+		err = withTx(ctx, d.db, func(tx *sql.Tx) error {
+			return insertDatabaseJobTx(ctx, tx, record, locks, now)
+		})
+	}
 
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO queue_jobs (id, queue, type, payload, status, attempts, max_retry, timeout_seconds, retention_secs, available_at)
-			VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-			record.ID, record.Queue, record.Type, record.Payload, record.Status,
-			record.MaxRetry, record.TimeoutSeconds, record.RetentionSecs, record.AvailableAt,
-		); err != nil {
-			return err
-		}
-
-		for _, lock := range locks {
-			if _, err := tx.ExecContext(
-				ctx,
-				`INSERT INTO queue_locks (lock_key, job_id, expires_at) VALUES (?, ?, ?)`,
-				lock.LockKey, lock.JobID, nullableTime(lock.ExpiresAt),
-			); err != nil {
-				return err
-			}
-		}
-
-		return nil
-	})
 	if isDuplicateKey(err) {
 		return nil, queue.ErrDuplicateJob
 	}
@@ -145,6 +123,38 @@ func (d *DatabaseDispatcher) Dispatch(ctx context.Context, job queue.Job, option
 	}
 
 	return &queue.JobInfo{ID: record.ID, Queue: record.Queue}, nil
+}
+
+func insertDatabaseJobTx(ctx context.Context, tx *sql.Tx, record databaseJob, locks []databaseLock, now time.Time) error {
+	for _, lock := range locks {
+		if lock.ExpiresAt != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM queue_locks WHERE lock_key = ? AND expires_at <= ?`, lock.LockKey, now); err != nil {
+				return err
+			}
+		}
+	}
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO queue_jobs (id, queue, type, payload, status, attempts, max_retry, timeout_seconds, retention_secs, available_at)
+		VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+		record.ID, record.Queue, record.Type, record.Payload, record.Status,
+		record.MaxRetry, record.TimeoutSeconds, record.RetentionSecs, record.AvailableAt,
+	); err != nil {
+		return err
+	}
+
+	for _, lock := range locks {
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO queue_locks (lock_key, job_id, expires_at) VALUES (?, ?, ?)`,
+			lock.LockKey, lock.JobID, nullableTime(lock.ExpiresAt),
+		); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func NewDatabaseWorker(db *sql.DB, cfg config.QueueConfig, registry *queue.HandlerRegistry, logger *slog.Logger) *DatabaseWorker {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"time"
 
 	gomail "github.com/wneessen/go-mail"
 
@@ -19,6 +20,7 @@ type Transport struct {
 func NewTransport(cfg config.MailConfig) (*Transport, error) {
 	options := []gomail.Option{
 		gomail.WithPort(cfg.Port),
+		gomail.WithTimeout(5 * time.Second),
 		gomail.WithTLSConfig(&tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12}),
 	}
 	switch cfg.Encryption {

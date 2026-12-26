@@ -17,7 +17,7 @@ CREATE TABLE queue_jobs (
   expires_at DATETIME(6) NULL,
   created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-  INDEX idx_queue_jobs_reserve (queue, status, available_at),
+  INDEX idx_queue_jobs_reserve (queue, status, available_at, created_at),
   INDEX idx_queue_jobs_lease (status, leased_until),
   INDEX idx_queue_jobs_expiry (status, expires_at)
 );

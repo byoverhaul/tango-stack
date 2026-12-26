@@ -2,7 +2,8 @@ ALTER TABLE users
   ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'user' AFTER password,
   ADD COLUMN email_verified_at TIMESTAMP NULL AFTER role,
   ADD COLUMN pending_email VARCHAR(255) NOT NULL DEFAULT '' AFTER email_verified_at,
-  ADD COLUMN token_version INT NOT NULL DEFAULT 1 AFTER pending_email;
+  ADD COLUMN token_version INT NOT NULL DEFAULT 1 AFTER pending_email,
+  ADD INDEX idx_users_role (role);
 
 CREATE TABLE email_verification_tokens (
   id INT PRIMARY KEY AUTO_INCREMENT,

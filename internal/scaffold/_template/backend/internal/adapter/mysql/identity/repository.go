@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	mysqladapter "__TANGO_MODULE__/internal/adapter/mysql"
 	"__TANGO_MODULE__/internal/auth"
 	"__TANGO_MODULE__/internal/user"
 )
@@ -28,7 +29,7 @@ func (r *UserRepository) RegisterUser(
 	ctx context.Context,
 	account *user.User,
 	token *auth.EmailVerificationToken,
-	dispatch func() error,
+	dispatch func(context.Context) error,
 ) error {
 	return withTx(ctx, r.db, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(tx *sql.Tx) error {
 		var pending int64
@@ -61,7 +62,7 @@ func (r *UserRepository) RegisterUser(
 		}
 
 		if dispatch != nil {
-			if err := dispatch(); err != nil {
+			if err := dispatch(mysqladapter.WithTx(ctx, tx)); err != nil {
 				return err
 			}
 		}
@@ -412,7 +413,7 @@ func (r *UserRepository) CreateRefreshToken(ctx context.Context, token *auth.Ref
 	return nil
 }
 
-func (r *UserRepository) GetActiveRefreshTokenByHash(ctx context.Context, tokenHash string) (*auth.RefreshToken, error) {
+func (r *UserRepository) GetRefreshTokenByHash(ctx context.Context, tokenHash string) (*auth.RefreshToken, error) {
 	var (
 		record    refreshTokenModel
 		revokedAt sql.NullTime
@@ -422,8 +423,8 @@ func (r *UserRepository) GetActiveRefreshTokenByHash(ctx context.Context, tokenH
 		ctx,
 		`SELECT id, user_id, token_hash, expires_at, revoked_at, created_at, updated_at
 		FROM refresh_tokens
-		WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?`,
-		tokenHash, time.Now(),
+		WHERE token_hash = ?`,
+		tokenHash,
 	).Scan(&record.ID, &record.UserID, &record.TokenHash, &record.ExpiresAt, &revokedAt, &record.CreatedAt, &record.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -452,6 +453,26 @@ func (r *UserRepository) RevokeRefreshTokenByHash(ctx context.Context, tokenHash
 	)
 
 	return requireAffected(result, err)
+}
+
+func (r *UserRepository) RevokeAllUserSessions(ctx context.Context, userID int) error {
+	return withTx(ctx, r.db, nil, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE users SET token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+			userID,
+		); err != nil {
+			return err
+		}
+
+		_, err := tx.ExecContext(
+			ctx,
+			`UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
+			time.Now(), userID,
+		)
+
+		return err
+	})
 }
 
 func (r *UserRepository) RotateRefreshToken(ctx context.Context, currentHash string, replacement *auth.RefreshToken) error {
@@ -559,13 +580,13 @@ func (r *UserRepository) VerifyEmail(
 		account := toUser(record)
 		firstVerification := account.VerifyEmail(now)
 
-		var admins int64
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE role = ?`, string(user.RoleAdmin)).Scan(&admins); err != nil {
+		admins, err := lockAdminCount(ctx, tx)
+		if err != nil {
 			return err
 		}
 
 		if rolePolicy != nil {
-			role, err := rolePolicy(*account, admins)
+			role, err := rolePolicy(*account, int64(admins))
 			if err != nil {
 				return err
 			}
@@ -607,17 +628,38 @@ func (r *UserRepository) VerifyEmail(
 	return result, err
 }
 
+const cleanupBatchSize = 5000
+
 func (r *UserRepository) DeleteExpiredOrRevokedRefreshTokens(ctx context.Context, before time.Time) (int64, error) {
-	result, err := r.db.ExecContext(
-		ctx,
-		`DELETE FROM refresh_tokens WHERE expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)`,
-		before, before,
-	)
+	expired, err := r.deleteRefreshTokenBatch(ctx, `DELETE FROM refresh_tokens WHERE expires_at < ? LIMIT ?`, before)
 	if err != nil {
-		return 0, err
+		return expired, err
 	}
 
-	return result.RowsAffected()
+	revoked, err := r.deleteRefreshTokenBatch(ctx, `DELETE FROM refresh_tokens WHERE revoked_at IS NOT NULL AND revoked_at < ? LIMIT ?`, before)
+
+	return expired + revoked, err
+}
+
+func (r *UserRepository) deleteRefreshTokenBatch(ctx context.Context, query string, before time.Time) (int64, error) {
+	var total int64
+
+	for {
+		result, err := r.db.ExecContext(ctx, query, before, cleanupBatchSize)
+		if err != nil {
+			return total, err
+		}
+
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+
+		total += affected
+		if affected < cleanupBatchSize {
+			return total, nil
+		}
+	}
 }
 
 func withTx(ctx context.Context, db *sql.DB, opts *sql.TxOptions, fn func(*sql.Tx) error) error {

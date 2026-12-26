@@ -16,14 +16,14 @@ type userStoreFake struct {
 	token     *EmailVerificationToken
 }
 
-func (r *userStoreFake) RegisterUser(_ context.Context, account *user.User, token *EmailVerificationToken, dispatch func() error) error {
+func (r *userStoreFake) RegisterUser(ctx context.Context, account *user.User, token *EmailVerificationToken, dispatch func(context.Context) error) error {
 	account.ID = 42
 	token.UserID = account.ID
 	r.token = token
 	copy := *account
 	r.created = &copy
 
-	return dispatch()
+	return dispatch(ctx)
 }
 func (r *userStoreFake) GetUserByID(context.Context, int) (*user.User, error) {
 	if r.lookupErr != nil {
@@ -46,17 +46,18 @@ func (r *userStoreFake) GetUserByEmailOrPending(context.Context, string) (*user.
 }
 
 type refreshTokenRepoFake struct {
-	stored    *RefreshToken
-	lookupErr error
-	revoked   bool
-	revokeErr error
+	stored      *RefreshToken
+	lookupErr   error
+	revoked     bool
+	revokedAll  bool
+	revokeErr   error
 }
 
 func (r *refreshTokenRepoFake) CreateRefreshToken(_ context.Context, token *RefreshToken) error {
 	r.stored = token
 	return nil
 }
-func (r *refreshTokenRepoFake) GetActiveRefreshTokenByHash(context.Context, string) (*RefreshToken, error) {
+func (r *refreshTokenRepoFake) GetRefreshTokenByHash(context.Context, string) (*RefreshToken, error) {
 	if r.lookupErr != nil {
 		return nil, r.lookupErr
 	}
@@ -74,6 +75,10 @@ func (r *refreshTokenRepoFake) RevokeRefreshTokenByHash(context.Context, string)
 
 	r.revoked = true
 
+	return nil
+}
+func (r *refreshTokenRepoFake) RevokeAllUserSessions(context.Context, int) error {
+	r.revokedAll = true
 	return nil
 }
 func (r *refreshTokenRepoFake) RotateRefreshToken(_ context.Context, _ string, token *RefreshToken) error {
@@ -363,4 +368,55 @@ func TestRefreshAndMePropagateStorageFailures(t *testing.T) {
 	if !errors.Is(err, storageErr) || errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("me user lookup error = %v, want wrapped storage error", err)
 	}
+}
+
+type fixedClock struct {
+	now time.Time
+}
+
+func (c fixedClock) Now() time.Time { return c.now }
+
+func TestRefreshRevokesAllSessionsOnReplayAfterGraceWindow(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	verified := now.Add(-time.Hour)
+	revokedOld := now.Add(-time.Minute)
+	revokedRecent := now.Add(-2 * time.Second)
+
+	t.Run("replayed revoked token after grace window revokes all user sessions", func(t *testing.T) {
+		users := &userStoreFake{account: &user.User{ID: 42, EmailVerifiedAt: &verified, TokenVersion: 1}}
+		refresh := &refreshTokenRepoFake{stored: &RefreshToken{
+			UserID: 42, ExpiresAt: now.Add(time.Hour), RevokedAt: &revokedOld,
+		}}
+		service := newTestService(users, refresh, &verificationRepoFake{}, tokenServiceFake{
+			claims: Claims{UserID: 42, TokenVersion: 1},
+		}, nil)
+		service.SetClock(fixedClock{now: now})
+
+		if _, err := service.Refresh(context.Background(), "stolen-refresh"); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("error = %v, want ErrUnauthorized", err)
+		}
+
+		if !refresh.revokedAll {
+			t.Fatal("expected all user sessions to be revoked on refresh token replay")
+		}
+	})
+
+	t.Run("recently revoked token within grace window does not revoke all sessions", func(t *testing.T) {
+		users := &userStoreFake{account: &user.User{ID: 42, EmailVerifiedAt: &verified, TokenVersion: 1}}
+		refresh := &refreshTokenRepoFake{stored: &RefreshToken{
+			UserID: 42, ExpiresAt: now.Add(time.Hour), RevokedAt: &revokedRecent,
+		}}
+		service := newTestService(users, refresh, &verificationRepoFake{}, tokenServiceFake{
+			claims: Claims{UserID: 42, TokenVersion: 1},
+		}, nil)
+		service.SetClock(fixedClock{now: now})
+
+		if _, err := service.Refresh(context.Background(), "racing-refresh"); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("error = %v, want ErrUnauthorized", err)
+		}
+
+		if refresh.revokedAll {
+			t.Fatal("did not expect all sessions to be revoked within grace window")
+		}
+	})
 }

@@ -15,7 +15,7 @@ import (
 )
 
 type UserStore interface {
-	RegisterUser(context.Context, *user.User, *EmailVerificationToken, func() error) error
+	RegisterUser(context.Context, *user.User, *EmailVerificationToken, func(context.Context) error) error
 	GetUserByID(context.Context, int) (*user.User, error)
 	GetUserByEmail(context.Context, string) (*user.User, error)
 	GetUserByEmailOrPending(context.Context, string) (*user.User, error)
@@ -23,8 +23,9 @@ type UserStore interface {
 
 type RefreshTokenRepository interface {
 	CreateRefreshToken(context.Context, *RefreshToken) error
-	GetActiveRefreshTokenByHash(context.Context, string) (*RefreshToken, error)
+	GetRefreshTokenByHash(context.Context, string) (*RefreshToken, error)
 	RevokeRefreshTokenByHash(context.Context, string) error
+	RevokeAllUserSessions(context.Context, int) error
 	RotateRefreshToken(context.Context, string, *RefreshToken) error
 }
 
@@ -124,12 +125,12 @@ func (s *Service) Register(ctx context.Context, account *user.User) error {
 	verification := &EmailVerificationToken{
 		TokenHash: hashToken(token), ExpiresAt: s.clock.Now().Add(s.verificationTTL),
 	}
-	if err := s.users.RegisterUser(ctx, account, verification, func() error {
+	if err := s.users.RegisterUser(ctx, account, verification, func(txCtx context.Context) error {
 		if s.notifier == nil {
 			return nil
 		}
 
-		return s.notifier.NotifyVerification(ctx, *account, token)
+		return s.notifier.NotifyVerification(txCtx, *account, token)
 	}); err != nil {
 		return fmt.Errorf("register user: %w", err)
 	}
@@ -229,6 +230,8 @@ func (s *Service) Login(ctx context.Context, email, password string) (*Tokens, e
 	return s.issueTokens(ctx, account)
 }
 
+const refreshReuseGraceWindow = 10 * time.Second
+
 func (s *Service) Refresh(ctx context.Context, refreshToken string) (*Tokens, error) {
 	claims, err := s.tokens.ValidateRefreshToken(refreshToken)
 	if err != nil {
@@ -241,7 +244,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*Tokens, er
 
 	tokenHash := hashToken(refreshToken)
 
-	storedToken, err := s.refresh.GetActiveRefreshTokenByHash(ctx, tokenHash)
+	storedToken, err := s.refresh.GetRefreshTokenByHash(ctx, tokenHash)
 	if err != nil {
 		if errors.Is(err, ErrUnauthorized) || errors.Is(err, user.ErrNotFound) {
 			return nil, ErrUnauthorized
@@ -251,6 +254,19 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*Tokens, er
 	}
 
 	if storedToken == nil || storedToken.UserID != claims.UserID {
+		return nil, ErrUnauthorized
+	}
+
+	now := s.clock.Now()
+	if storedToken.RevokedAt != nil {
+		if now.Sub(*storedToken.RevokedAt) > refreshReuseGraceWindow {
+			_ = s.refresh.RevokeAllUserSessions(ctx, storedToken.UserID)
+		}
+
+		return nil, ErrUnauthorized
+	}
+
+	if !storedToken.ExpiresAt.IsZero() && !storedToken.ExpiresAt.After(now) {
 		return nil, ErrUnauthorized
 	}
 
