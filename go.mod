@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	charm.land/huh/v2 v2.0.3
-	github.com/rifkifajarramadhani/go-craft v0.0.0-00010101000000-000000000000
+	github.com/rifkifajarramadhani/go-craft v0.1.1-0.20261226230044-870009135170
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/mod v0.44.0
 )
@@ -38,5 +38,3 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 )
-
-replace github.com/rifkifajarramadhani/go-craft => ../go-craft
