@@ -20,6 +20,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
       - run: go vet ./...
       - run: go test ./...
       - uses: golangci/golangci-lint-action@v9
@@ -56,7 +59,7 @@ jobs:
       - run: go run ./cmd/tango-stack new generated --owner=acme --preset=full --no-interaction --skip-install --directory="$RUNNER_TEMP"
       - working-directory: ${{ runner.temp }}/generated/frontend
         run: |
-          bun install --frozen-lockfile
+          bun install
           bun run check
           bun run typecheck
           bun run test
