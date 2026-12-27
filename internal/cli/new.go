@@ -24,10 +24,11 @@ type newOptions struct {
 	framework     string
 	database      string
 	queue         string
-	search        string
-	tanstack      []string
-	frontend      []string
-	backend       []string
+	search         string
+	tanstack       []string
+	tanstackAddons []string
+	frontend       []string
+	backend        []string
 	noInteraction bool
 	skipInstall   bool
 	skipGit       bool
@@ -63,7 +64,8 @@ func newCommand() *cobra.Command {
 	flags.StringVar(&options.database, "database", "", "Database driver: sqlite (minimal default), mysql (full default), postgres")
 	flags.StringVar(&options.queue, "queue", "", "Background queue driver: none (minimal default), database (full default), redis")
 	flags.StringVar(&options.search, "search", "", "Search adapter: none (default), elasticsearch")
-	flags.StringSliceVar(&options.tanstack, "tanstack", nil, "TanStack tools to include: query, devtools, form, table, store, all, none")
+	flags.StringSliceVar(&options.tanstack, "tanstack", nil, "TanStack tools to include: query, devtools, form, table, store, ai, db, all, none")
+	flags.StringSliceVar(&options.tanstackAddons, "tanstack-addons", nil, "Additional official @tanstack/cli add-on IDs (e.g. sentry,posthog,paraglide,t3env,storybook,compiler)")
 	flags.StringSliceVar(&options.frontend, "frontend", nil, "Frontend tools to include: tailwind, shadcn, biome, vitest, playwright, all, none")
 	flags.StringSliceVar(&options.backend, "backend", nil, "Fullstack backend/CI capabilities: auth, scheduler, ci, all, none")
 	flags.BoolVar(&options.noInteraction, "no-interaction", false, "Fail instead of asking for missing values and use minimal defaults for unset tools")
@@ -193,6 +195,12 @@ func buildFeatures(cmd *cobra.Command, options newOptions) (scaffold.Features, [
 		}
 	}
 
+	if flags.Changed("tanstack-addons") || len(options.tanstackAddons) > 0 {
+		if err := scaffold.ApplyTanStackExtraAddons(&features, options.tanstackAddons); err != nil {
+			return scaffold.Features{}, nil, err
+		}
+	}
+
 	if flags.Changed("frontend") || len(options.frontend) > 0 {
 		if err := scaffold.ApplyFrontendTools(&features, options.frontend); err != nil {
 			return scaffold.Features{}, nil, err
@@ -316,6 +324,8 @@ func askMissing(cmd *cobra.Command, name *string, options *newOptions) error {
 						huh.NewOption("TanStack Form — type-safe form state & validation", "form"),
 						huh.NewOption("TanStack Table — headless table & datagrid primitives", "table"),
 						huh.NewOption("TanStack Store — lightweight reactive state", "store"),
+						huh.NewOption("TanStack AI — AI SDK integration", "ai"),
+						huh.NewOption("TanStack DB — reactive client store & collections", "db"),
 					).
 					Value(&options.tanstack),
 			))
@@ -328,7 +338,7 @@ func askMissing(cmd *cobra.Command, name *string, options *newOptions) error {
 					Description("Optional styling, UI components, linting, and testing.").
 					Options(
 						huh.NewOption("Tailwind CSS v4", "tailwind"),
-						huh.NewOption("shadcn/ui on Base UI (enables Tailwind CSS)", "shadcn"),
+						huh.NewOption("shadcn/ui (enables Tailwind CSS)", "shadcn"),
 						huh.NewOption("Biome — formatter & linter", "biome"),
 						huh.NewOption("Vitest & Testing Library — unit tests", "vitest"),
 						huh.NewOption("Playwright — browser E2E tests", "playwright"),

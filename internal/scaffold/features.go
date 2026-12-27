@@ -2,6 +2,8 @@ package scaffold
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -50,9 +52,11 @@ var (
 	ValidDatabases     = []string{string(DatabaseMySQL), string(DatabasePostgres), string(DatabaseSQLite)}
 	ValidQueueDrivers  = []string{string(QueueNone), string(QueueDatabase), string(QueueRedis)}
 	ValidSearchDrivers = []string{string(SearchNone), string(SearchElasticsearch)}
-	ValidTanStackTools = []string{"query", "devtools", "form", "table", "store"}
+	ValidTanStackTools = []string{"query", "devtools", "form", "table", "store", "ai", "db"}
 	ValidFrontendTools = []string{"tailwind", "shadcn", "biome", "vitest", "playwright"}
 	ValidBackendTools  = []string{"auth", "scheduler", "ci"}
+
+	addonIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 )
 
 type TanStackOptions struct {
@@ -61,15 +65,18 @@ type TanStackOptions struct {
 	Form     bool
 	Table    bool
 	Store    bool
+	AI       bool
+	DB       bool
 }
 
 type FrontendOptions struct {
-	TanStack   TanStackOptions
-	Tailwind   bool
-	Shadcn     bool
-	Biome      bool
-	Vitest     bool
-	Playwright bool
+	TanStack    TanStackOptions
+	Tailwind    bool
+	Shadcn      bool
+	Biome       bool
+	Vitest      bool
+	Playwright  bool
+	ExtraAddons []string
 }
 
 type BackendOptions struct {
@@ -199,7 +206,9 @@ func ApplyTanStackTools(f *Features, values []string) error {
 		case "", "none":
 			continue
 		case "all":
-			f.Frontend.TanStack = TanStackOptions{Query: true, Devtools: true, Form: true, Table: true, Store: true}
+			f.Frontend.TanStack = TanStackOptions{
+				Query: true, Devtools: true, Form: true, Table: true, Store: true, AI: true, DB: true,
+			}
 		case "query":
 			f.Frontend.TanStack.Query = true
 		case "devtools":
@@ -210,8 +219,33 @@ func ApplyTanStackTools(f *Features, values []string) error {
 			f.Frontend.TanStack.Table = true
 		case "store":
 			f.Frontend.TanStack.Store = true
+		case "ai":
+			f.Frontend.TanStack.AI = true
+		case "db":
+			f.Frontend.TanStack.DB = true
 		default:
 			return fmt.Errorf("unknown TanStack tool %q (valid: %s, all, none)", raw, strings.Join(ValidTanStackTools, ", "))
+		}
+	}
+
+	return nil
+}
+
+func ApplyTanStackExtraAddons(f *Features, values []string) error {
+	f.Frontend.ExtraAddons = nil
+
+	for _, raw := range values {
+		item := strings.TrimSpace(raw)
+		if item == "" || strings.EqualFold(item, "none") {
+			continue
+		}
+
+		if !addonIDPattern.MatchString(item) {
+			return fmt.Errorf("invalid @tanstack/cli add-on id %q", raw)
+		}
+
+		if !slices.Contains(f.Frontend.ExtraAddons, item) {
+			f.Frontend.ExtraAddons = append(f.Frontend.ExtraAddons, item)
 		}
 	}
 
@@ -322,17 +356,59 @@ func (f Features) BackendRouterPath() string {
 	return "backend/internal/adapter/httpapi/api.go"
 }
 
-func (f Features) MatchesEmbeddedBunLock() bool {
-	return f.Frontend.TanStack.Query &&
-		f.Frontend.TanStack.Devtools &&
-		!f.Frontend.TanStack.Form &&
-		!f.Frontend.TanStack.Table &&
-		!f.Frontend.TanStack.Store &&
-		f.Frontend.Tailwind &&
-		f.Frontend.Shadcn &&
-		f.Frontend.Biome &&
-		f.Frontend.Vitest &&
-		f.Frontend.Playwright
+// TanStackCLIAddons returns the deduplicated list of official @tanstack/cli
+// add-on IDs implied by the selected features.
+func (f Features) TanStackCLIAddons() []string {
+	var addons []string
+
+	appendUnique := func(id string) {
+		if !slices.Contains(addons, id) {
+			addons = append(addons, id)
+		}
+	}
+
+	if f.Frontend.TanStack.Query {
+		appendUnique("tanstack-query")
+	}
+
+	if f.Frontend.TanStack.Form {
+		appendUnique("form")
+	}
+
+	if f.Frontend.TanStack.Table {
+		appendUnique("table")
+	}
+
+	if f.Frontend.TanStack.Store {
+		appendUnique("store")
+	}
+
+	if f.Frontend.TanStack.AI {
+		appendUnique("ai")
+	}
+
+	if f.Frontend.TanStack.DB {
+		appendUnique("db")
+	}
+
+	if f.Frontend.Shadcn {
+		appendUnique("shadcn")
+	}
+
+	for _, id := range f.Frontend.ExtraAddons {
+		appendUnique(id)
+	}
+
+	return addons
+}
+
+// UseBlankTanStack reports whether @tanstack/cli should scaffold its minimal
+// --blank Start template (no Tailwind, devtools, or add-ons).
+func (f Features) UseBlankTanStack() bool {
+	return !f.Frontend.Tailwind &&
+		!f.Frontend.TanStack.Devtools &&
+		!f.Frontend.Biome &&
+		len(f.TanStackCLIAddons()) == 0
 }
 
 // Resolve validates the feature selection and automatically enables required
@@ -367,6 +443,12 @@ func (f Features) Resolve() (Features, []string, error) {
 	}
 
 	resolved.Backend.Search = searchDriver
+
+	if len(resolved.Frontend.ExtraAddons) > 0 {
+		if err := ApplyTanStackExtraAddons(&resolved, resolved.Frontend.ExtraAddons); err != nil {
+			return Features{}, nil, err
+		}
+	}
 
 	var notes []string
 
@@ -427,6 +509,18 @@ func (f Features) SelectedTanStack() []string {
 
 	if f.Frontend.TanStack.Store {
 		list = append(list, "store")
+	}
+
+	if f.Frontend.TanStack.AI {
+		list = append(list, "ai")
+	}
+
+	if f.Frontend.TanStack.DB {
+		list = append(list, "db")
+	}
+
+	for _, id := range f.Frontend.ExtraAddons {
+		list = append(list, "addon:"+id)
 	}
 
 	return list

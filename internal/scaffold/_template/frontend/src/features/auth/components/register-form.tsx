@@ -16,11 +16,11 @@ export function RegisterForm() {
 
   if (registration.isSuccess) {
     return (
-      <p role="status" className="text-sm">
+      <output className="block text-sm">
         We sent a verification link to{' '}
         <strong className="break-all">{registration.data.email}</strong>. Open
         it to activate your account.
-      </p>
+      </output>
     )
   }
 

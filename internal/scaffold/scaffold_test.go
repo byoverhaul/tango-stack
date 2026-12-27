@@ -159,16 +159,21 @@ func TestGenerateReplacesEveryPlaceholder(t *testing.T) {
 	}
 
 	for path, want := range map[string]string{
-		"backend/go.mod":                         "module github.com/acme/my-app/backend\n",
-		"backend/.go-craft.json":                 `"auth_transport": "cookie"`,
-		"backend/AGENTS.md":                      "docs/fullstack-contract.md",
-		"backend/docs/ARCHITECTURE.md":           "Clean Architecture",
+		"backend/go.mod":                          "module github.com/acme/my-app/backend\n",
+		"backend/.go-craft.json":                  `"auth_transport": "cookie"`,
+		"backend/AGENTS.md":                       "docs/fullstack-contract.md",
+		"backend/docs/ARCHITECTURE.md":            "Clean Architecture",
 		"backend/docs/specs/identity-and-auth.md": "my-app_access",
-		"docs/fullstack-contract.md":             "my-app_csrf",
-		"docker-compose.yml":                     "name: my-app\n",
-		"frontend/src/lib/app.ts":                "'My App'",
-		"frontend/src/lib/api.ts":                "'my-app_csrf'",
-		"backend/configs/config.yaml":            "issuer: my-app\n",
+		"docs/fullstack-contract.md":              "my-app_csrf",
+		"docker-compose.yml":                      "name: my-app\n",
+		"frontend/.cta.json":                      `"nitro"`,
+		"frontend/vite.config.ts":                 "VITE_USE_POLLING",
+		"frontend/src/routes/__root.tsx":          "<SiteHeader />",
+		"frontend/src/lib/app.ts":                 "'My App'",
+		"frontend/src/lib/api.ts":                 "'my-app_csrf'",
+		"frontend/src/lib/utils.ts":               "twMerge",
+		"frontend/vitest.config.ts":               "environment: 'jsdom'",
+		"backend/configs/config.yaml":             "issuer: my-app\n",
 	} {
 		if !strings.Contains(read(t, project, path), want) {
 			t.Errorf("%s does not contain %q", path, want)
@@ -191,6 +196,7 @@ func TestGenerateMinimalExcludesOptionalTools(t *testing.T) {
 	assertExists(t, project, "backend", "docs", "specs", "identity-and-auth.md")
 	assertExists(t, project, "docs", "fullstack-contract.md")
 	assertExists(t, project, "frontend", "package.json")
+	assertExists(t, project, "frontend", ".cta.json")
 	assertExists(t, project, "frontend", "src", "routes", "index.tsx")
 	assertExists(t, project, "docker-compose.yml")
 
@@ -199,9 +205,9 @@ func TestGenerateMinimalExcludesOptionalTools(t *testing.T) {
 	assertNotExists(t, project, "backend", "internal", "scheduler")
 	assertNotExists(t, project, "backend", "internal", "adapter", "mysql")
 	assertNotExists(t, project, "backend", "docs", "specs", "queue-and-scheduling.md")
-	assertNotExists(t, project, "frontend", "bun.lock")
 	assertNotExists(t, project, "frontend", "biome.json")
 	assertNotExists(t, project, "frontend", "components.json")
+	assertNotExists(t, project, "frontend", "vitest.config.ts")
 	assertNotExists(t, project, "frontend", "playwright.config.ts")
 	assertNotExists(t, project, "frontend", "src", "features")
 	assertNotExists(t, project, "frontend", "src", "integrations")
@@ -215,7 +221,7 @@ func TestGenerateMinimalExcludesOptionalTools(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, forbidden := range []string{"@tanstack/react-query", "@tanstack/react-form", "tailwindcss", "@base-ui/react"} {
+	for _, forbidden := range []string{"@tanstack/react-query", "@tanstack/react-form", "tailwindcss", "lucide-react"} {
 		if _, ok := pkg.Dependencies[forbidden]; ok {
 			t.Errorf("minimal package.json unexpectedly includes %s", forbidden)
 		}
@@ -237,18 +243,18 @@ func TestGenerateSelectedTanStackAddons(t *testing.T) {
 		Table:    true,
 		Store:    true,
 	}
+	features.Frontend.ExtraAddons = []string{"t3env"}
 	features.Frontend.Tailwind = true
 	features.Frontend.Biome = true
 	features.Frontend.Vitest = true
 
 	project := generateWithFeatures(t, "demo", features)
 
+	assertExists(t, project, "frontend", ".cta.json")
+	assertExists(t, project, "frontend", "biome.json")
+	assertExists(t, project, "frontend", "vitest.config.ts")
 	assertExists(t, project, "frontend", "src", "integrations", "tanstack-query", "root-provider.tsx")
 	assertExists(t, project, "frontend", "src", "integrations", "tanstack-query", "devtools.tsx")
-	assertExists(t, project, "frontend", "src", "integrations", "tanstack-form", "index.ts")
-	assertExists(t, project, "frontend", "src", "integrations", "tanstack-table", "index.ts")
-	assertExists(t, project, "frontend", "src", "integrations", "tanstack-store", "index.ts")
-	assertNotExists(t, project, "frontend", "bun.lock")
 
 	pkgRaw := read(t, project, "frontend", "package.json")
 	for _, want := range []string{
@@ -257,6 +263,7 @@ func TestGenerateSelectedTanStackAddons(t *testing.T) {
 		"@tanstack/react-form",
 		"@tanstack/react-table",
 		"@tanstack/react-store",
+		"@t3-oss/env-core",
 		"tailwindcss",
 		"@biomejs/biome",
 		"vitest",

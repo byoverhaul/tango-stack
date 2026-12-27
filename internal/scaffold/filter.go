@@ -21,26 +21,6 @@ func shouldInclude(rel string, f Features) bool {
 }
 
 func shouldIncludeFrontend(rel string, f Features) bool {
-	if rel == "frontend/bun.lock" && !f.MatchesEmbeddedBunLock() {
-		return false
-	}
-
-	if !f.Frontend.TanStack.Query {
-		if rel == "frontend/src/integrations/tanstack-query" ||
-			strings.HasPrefix(rel, "frontend/src/integrations/tanstack-query/") {
-			return false
-		}
-
-		if !f.Frontend.TanStack.Form && !f.Frontend.TanStack.Table && !f.Frontend.TanStack.Store &&
-			rel == "frontend/src/integrations" {
-			return false
-		}
-	}
-
-	if !f.Frontend.TanStack.Devtools && rel == "frontend/src/integrations/tanstack-query/devtools.tsx" {
-		return false
-	}
-
 	if !f.Backend.Auth {
 		if rel == "frontend/src/features" || strings.HasPrefix(rel, "frontend/src/features/") {
 			return false
@@ -59,17 +39,7 @@ func shouldIncludeFrontend(rel string, f Features) bool {
 	}
 
 	if !f.Frontend.Shadcn {
-		if rel == "frontend/components.json" ||
-			rel == "frontend/src/components/ui" ||
-			strings.HasPrefix(rel, "frontend/src/components/ui/") {
-			return false
-		}
-	}
-
-	if !f.Frontend.Biome {
-		if rel == "frontend/biome.json" ||
-			rel == "frontend/.vscode" ||
-			strings.HasPrefix(rel, "frontend/.vscode/") {
+		if rel == "frontend/src/components/ui" || strings.HasPrefix(rel, "frontend/src/components/ui/") {
 			return false
 		}
 	}

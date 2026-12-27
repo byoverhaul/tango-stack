@@ -102,8 +102,18 @@ func GenerateContext(ctx context.Context, options Options) (string, error) {
 		return "", err
 	}
 
+	if err := generateFrontend(ctx, project, options); err != nil {
+		return "", err
+	}
+
 	if err := writeTemplate(project, options); err != nil {
 		return "", fmt.Errorf("write template: %w", err)
+	}
+
+	if options.Features.Frontend.Biome {
+		if err := formatFrontendWithBiome(ctx, project); err != nil {
+			return "", err
+		}
 	}
 
 	if err := writeEnvironment(project, options.Features); err != nil {

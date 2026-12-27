@@ -37,6 +37,7 @@ func TestNewRejectsIncompleteOrInvalidInput(t *testing.T) {
 		{"invalid database", []string{"demo", "--owner=acme", "--database=oracle"}, "unknown database"},
 		{"invalid search", []string{"demo", "--owner=acme", "--search=solr"}, "unknown search driver"},
 		{"invalid tanstack tool", []string{"demo", "--owner=acme", "--tanstack=charts"}, "unknown TanStack tool"},
+		{"invalid tanstack addon", []string{"demo", "--owner=acme", "--tanstack-addons=../evil"}, "invalid @tanstack/cli add-on id"},
 		{"invalid frontend tool", []string{"demo", "--owner=acme", "--frontend=webpack"}, "unknown frontend tool"},
 		{"invalid backend capability", []string{"demo", "--owner=acme", "--backend=kafka"}, "unknown backend capability"},
 		{"invalid queue driver", []string{"demo", "--owner=acme", "--queue=sqs"}, "unknown queue driver"},
@@ -104,6 +105,7 @@ func TestNewSupportsCustomToolSelectionAndDependencyResolution(t *testing.T) {
 		"--queue=redis",
 		"--search=elasticsearch",
 		"--tanstack=form,table,store",
+		"--tanstack-addons=t3env",
 		"--frontend=biome",
 		"--backend=auth",
 		"--no-interaction",
@@ -139,7 +141,7 @@ func TestNewSupportsCustomToolSelectionAndDependencyResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, want := range []string{"@tanstack/react-query", "@tanstack/react-form", "@tanstack/react-table", "@tanstack/react-store", "@biomejs/biome", "@base-ui/react"} {
+	for _, want := range []string{"@tanstack/react-query", "@tanstack/react-form", "@tanstack/react-table", "@tanstack/react-store", "@t3-oss/env-core", "@biomejs/biome", "tailwind-merge"} {
 		if !strings.Contains(string(pkg), want) {
 			t.Errorf("package.json missing %q", want)
 		}
@@ -154,8 +156,8 @@ func TestNewSupportsFullPreset(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := os.Stat(filepath.Join(directory, "demo", "frontend", "bun.lock")); err != nil {
-		t.Fatalf("expected full preset to keep embedded bun.lock: %v", err)
+	if _, err := os.Stat(filepath.Join(directory, "demo", "frontend", ".cta.json")); err != nil {
+		t.Fatalf("expected full preset to include @tanstack/cli .cta.json: %v", err)
 	}
 
 	if !strings.Contains(out, "database:mysql") || !strings.Contains(out, "queue:database") {

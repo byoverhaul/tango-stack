@@ -19,9 +19,7 @@ export function VerifyEmailPanel({ token }: { token?: string }) {
   if (verification.isSuccess) {
     return (
       <>
-        <p role="status" className="text-sm">
-          Your email is verified.
-        </p>
+        <output className="block text-sm">Your email is verified.</output>
         <Link to="/login" className={buttonVariants({ size: 'lg' })}>
           Sign in
         </Link>
@@ -55,9 +53,9 @@ function ResendVerificationForm() {
 
   if (resend.isSuccess) {
     return (
-      <p role="status" className="text-sm">
+      <output className="block text-sm">
         If the account needs verification, a new link is on its way.
-      </p>
+      </output>
     )
   }
 
