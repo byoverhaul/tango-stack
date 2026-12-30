@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	gocraft "github.com/rifkifajarramadhani/go-craft/pkg/scaffold"
+	gocraft "github.com/byoverhaul/go-craft/pkg/scaffold"
 )
 
 func generateBackend(ctx context.Context, project string, options Options) error {

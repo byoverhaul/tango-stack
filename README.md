@@ -1,7 +1,7 @@
 # tango-stack
 
 `tango-stack` creates a customizable fullstack project by composing
-[`go-craft`](https://github.com/rifkifajarramadhani/go-craft) for the Go Clean
+[`go-craft`](https://github.com/byoverhaul/go-craft) for the Go Clean
 Architecture backend with pinned `@tanstack/cli` for the TanStack Start
 frontend, then overlaying pre-wired full-stack Auth UI, Docker Compose, an nginx
 gateway, and aligned agent/architecture docs. Choose the HTTP framework,

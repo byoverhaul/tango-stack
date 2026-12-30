@@ -1,10 +1,10 @@
-module github.com/rifkifajarramadhani/tango-stack
+module github.com/byoverhaul/tango-stack
 
 go 1.27.5
 
 require (
 	charm.land/huh/v2 v2.0.3
-	github.com/rifkifajarramadhani/go-craft v0.1.1-0.20261226230044-870009135170
+	github.com/byoverhaul/go-craft v0.1.1-0.20261230131457-e0b089107bb3
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/mod v0.44.0
 )

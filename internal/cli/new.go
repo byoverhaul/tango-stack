@@ -11,7 +11,7 @@ import (
 	"charm.land/huh/v2"
 	"github.com/spf13/cobra"
 
-	"github.com/rifkifajarramadhani/tango-stack/internal/scaffold"
+	"github.com/byoverhaul/tango-stack/internal/scaffold"
 )
 
 var ownerPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)

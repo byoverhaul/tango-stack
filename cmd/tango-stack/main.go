@@ -6,7 +6,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/rifkifajarramadhani/tango-stack/internal/cli"
+	"github.com/byoverhaul/tango-stack/internal/cli"
 )
 
 func main() {

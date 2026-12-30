@@ -1,7 +1,7 @@
 # Repository guidelines
 
 `tango-stack` generates a customizable TanStack Start and Go Clean Architecture
-project by composing `go-craft` (`github.com/rifkifajarramadhani/go-craft/pkg/scaffold`)
+project by composing `go-craft` (`github.com/byoverhaul/go-craft/pkg/scaffold`)
 for `backend/` and pinned `@tanstack/cli` (`bunx @tanstack/cli@<version>`) for
 `frontend/` with an additive full-stack overlay (Auth UI, `api.ts`, Compose,
 nginx gateway, and aligned agent/architecture docs). Optional backend adapters,
